@@ -1,0 +1,109 @@
+{
+  "app": "1.0.21",
+  "manufacturer": "TECNO",
+  "model": "TECNO KM6",
+  "android": "15",
+  "sdk": 35,
+  "fingerprint": "TECNO\/KM6-RU\/TECNO-KM6:15\/AP3A.240905.015.A2\/195001:user\/release-keys",
+  "security_patch": "2026-09-05",
+  "soc": "Mediatek MT6789",
+  "session": {
+    "modelId": "station1",
+    "platform": "yandexstation",
+    "resolver": "78.24.223.83",
+    "method": "SHIZUKU",
+    "legacyWpa": false,
+    "phase": "ADB_CONNECTED",
+    "stationIp": "192.168.1.145",
+    "currentVersion": "2.369.5.46.4778391386.20261013.52",
+    "targetVersion": "2.369.5.46.4778391386.20261013.52",
+    "transferredBytes": 0,
+    "totalBytes": 0,
+    "completedOperations": [
+      "boot",
+      "reboot",
+      "verify",
+      "fastfetch"
+    ],
+    "lastObservation": 1797034379643,
+    "lastEventKey": "1.7962750600219917E9:5718910",
+    "lastAdbAddress": "192.168.1.145",
+    "stationIdentityHash": "9964313073173ec114231cba"
+  },
+  "backend": "\/generate_204",
+  "error": "",
+  "tools": {
+    "busy": false,
+    "operation": "Подключаем домашний Wi-Fi",
+    "error": "Подтверждённая связь с колонкой потеряна. Дождитесь повторного подключения ADB.",
+    "profile_ready": true,
+    "yam_ready": false,
+    "yse_ready": false,
+    "ssh_ready": false,
+    "zsh_ready": false,
+    "wifi_pending": false,
+    "steps": [
+      {
+        "id": "boot",
+        "status": "Готово",
+        "detail": ""
+      },
+      {
+        "id": "reboot",
+        "status": "Готово",
+        "detail": ""
+      },
+      {
+        "id": "verify",
+        "status": "Готово",
+        "detail": "SHA-256 boot и root подтверждены. Установка OTA заблокирована; наблюдатель updatesd работает и добавлен в автозапуск. Исходные файлы сохранены."
+      },
+      {
+        "id": "fastfetch",
+        "status": "Готово",
+        "detail": "fastfetch установлен: логотип Алисы и адаптивный вывод по ширине терминала. Запуск: fastfetch."
+      }
+    ]
+  },
+  "station_agent": {
+    "installed": true,
+    "version": "1.0.2",
+    "latest": "1.0.2",
+    "update_available": false,
+    "status": {
+      "home_configured": true,
+      "protocol": 1,
+      "version": "1.0.2",
+      "build": 3,
+      "boot": "418a82c1-1a35-4b01-b6e8-315f7be0ed94",
+      "platform": "station1",
+      "adb": "unavailable",
+      "ssh": "not_installed",
+      "ota": "protected",
+      "wifi": {
+        "ip": "192.168.1.145",
+        "connected": true,
+        "id": "1"
+      },
+      "transaction": {
+        "id": "68417e05d95c45a4bb9d7ca53644bb9c",
+        "phase": "committed",
+        "deadline": "2026-12-12T00:07:31.600597514Z",
+        "message": "Home Wi-Fi confirmed; phone hotspot may now stop"
+      }
+    }
+  },
+  "shizuku": "{\"uid\":2000,\"udp\":\"[78.24.223.83]\",\"tcp\":\"[78.24.223.83]\",\"targets\":[{\"name\":\"quasar.yandex.net\",\"udp\":\"[78.24.223.83]\",\"tcp\":\"[78.24.223.83]\"},{\"name\":\"quasar.yandex.ru\",\"udp\":\"[78.24.223.83]\",\"tcp\":\"[78.24.223.83]\"},{\"name\":\"scbh.yandex.net\",\"udp\":\"[78.24.223.83]\",\"tcp\":\"[78.24.223.83]\"}],\"aaaa_empty\":true,\"ordinary_dns\":true,\"http\":\"HTTP\\\/1.1 204 No Content\"}",
+  "shizuku_network": "{\"interface\":\"ap0\",\"test_interface\":\"testtun0\",\"upstream\":\"testtun0\",\"ready\":false,\"error\":\"\",\"route_pending\":false,\"previous_upstream\":\"\",\"route_revision\":3,\"physical_network\":\"213\",\"physical_available\":true,\"physical_switches\":0,\"socks\":{\"active_stream_pumps\":5,\"udp_active\":0,\"udp_queued\":0,\"active_sessions\":5,\"rejected_sessions\":70,\"rejected_udp\":28},\"native_running\":false,\"packets\":{\"client_to_engine_packets\":50808,\"engine_to_client_packets\":458812,\"client_to_engine_bytes\":3126662,\"engine_to_client_bytes\":675336392,\"error\":\"\"},\"status\":\"stopped\"}",
+  "station_info": {
+    "VERITY_MODE": "",
+    "SYSTEM_MOUNTS": "rootfs:\/:ro,seclabel;\/dev\/block\/by-name\/system:\/system:ro,seclabel,relatime,data=ordered;",
+    "ID": "uid=0",
+    "VERIFIED_BOOT": "",
+    "VERSION": "2.369.5.46.4778391386.20261013.52",
+    "FLASH_LOCKED": "",
+    "BOOT": "418a82c1-1a35-4b01-b6e8-315f7be0ed94",
+    "KERNEL": "3.10.65",
+    "DISK": "1035160 КБ свободно в \/data"
+  }
+}
