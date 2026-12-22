@@ -8,7 +8,7 @@ name = "artistradio"
 version = "1.0.0rc1"
 description = "ArtistRadio Engine"
 requires-python = ">=3.12"
-dependencies = ["mutagen>=1.47", "numpy>=2", "pycaw; sys_platform == 'win32'"]
+dependencies = ["reportlab>=4,<5", "pywin32>=308; sys_platform == 'win32'", "mutagen>=1.47", "numpy>=2", "pycaw; sys_platform == 'win32'"]
 
 
 [project.gui-scripts]
