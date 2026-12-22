@@ -35,7 +35,7 @@ class CatalogTests(unittest.TestCase):
 
     def call(self, path, auth=True):
         client = HTTPConnection(*self.p.server.server_address, timeout=3)
-        method = "POST" if path.startswith(("/enqueue", "/play")) else "GET"
+        method = "POST" if path.startswith(("/enqueue", "/play", "/album?", "/remove", "/clear", "/move")) else "GET"
         try:
             headers = {"Authorization":"Bearer "+self.p.token} if auth else {}
             client.request(method, path, headers=headers)
@@ -104,3 +104,22 @@ class CatalogTests(unittest.TestCase):
                 self.assertEqual(block[-1,0],right*1000)
                 self.assertAlmostEqual(int(block[len(block)//2,0]),500*(left+right),delta=1)
             self.assertEqual(self.get("/status")["station"],"Station Radio")
+
+    def test_queue_controls(self):
+        self.p.begin(self.a,self.a,0,1,RATE)
+        album = "/album?id=" + key(self.songs[0])
+        self.assertEqual(self.call(album, False)[0],403)
+        self.assertEqual(json.loads(self.call(album)[1])["added"],15)
+        self.assertEqual(json.loads(self.call(album)[1])["added"],0)
+        state = self.get("/status")
+        ids = [row["id"] for row in state["queue"] if row.get("editable")]
+        self.assertEqual(ids, list(map(key,self.songs)))
+        version = state["version"]
+        self.assertEqual(self.call(f"/move?id={ids[0]}&target={ids[2]}&version={version}")[0],200)
+        self.assertEqual(self.call("/clear?version="+version)[0],412)
+        state = self.get("/status")
+        self.assertEqual(state["queue"][2]["id"],ids[0])
+        self.assertEqual(self.call("/remove?id="+ids[1]+"&version="+state["version"])[0],200)
+        self.assertEqual(self.p.take_track(),self.songs[2])
+        self.assertEqual(self.call("/clear?version="+self.get("/status")["version"])[0],200)
+        self.assertEqual([r["id"] for r in self.get("/status")["queue"]],[ids[2],key(self.a)])
