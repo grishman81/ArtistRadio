@@ -117,6 +117,10 @@ input{width:100%;padding:12px;border:0;border-radius:10px;font:inherit;margin:10
 .qrow.drop{outline:2px solid var(--accent);border-radius:8px}
 .onair,.onair b{color:#69e8ad}
 .onair .details:before{content:'● В ЭФИРЕ';font-size:11px;letter-spacing:1px}
+.folderRow{width:100%;display:flex;align-items:center;gap:12px;padding:14px 3px;text-align:left;border-bottom:1px solid #fff2}
+.folderRow b{flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere}
+.folderGlyph{font-size:25px;flex-shrink:0}
+.pathLine{display:block;color:#cebfcb;font-size:13px;overflow-wrap:anywhere;width:100%}
 .trail{flex-wrap:wrap}
 .trail b{max-width:100%}
 .albumAdd{width:100%;border-radius:12px;background:#ff776817;margin:4px 0 12px}
@@ -597,15 +601,15 @@ $('stations').onclick=async()=>{
 function openCatalog(focusSearch){
  show('Медиатека')
  const finder=make('div','finder'),search=make('input',''),status=make('small','catalogStatus')
- search.type='search';search.placeholder='Исполнитель, альбом, трек или год';search.maxLength=120
+ search.type='search';search.placeholder='Поиск по папкам, файлам и тегам';search.maxLength=120
  search.setAttribute('aria-label',search.placeholder);status.setAttribute('role','status')
  const trail=make('div','trail'),box=make('div',''),pager=make('div','pager')
  finder.append(search,status);$('list').append(finder,trail,box,pager)
- const stack=[{title:'Исполнители',path:'',page:0}]
+ const stack=[{title:'Папки',id:'root',page:0}]
  let delay,revision=0
- function enter(row,kind){
-  const param=kind==='artists'?'artist':'album'
-  stack.push({title:row.name,path:param+'='+row.id,page:0})
+ function enter(row){
+  search.value=''
+  stack.push({title:row.name,id:row.id,page:0})
   display()
  }
  function picture(row,css){
@@ -619,7 +623,8 @@ function openCatalog(focusSearch){
   line.dataset.song=t.id
   const pic=picture(t,'thumb')
   const label=[t.artist,t.album,t.year,t.disc>1?'Диск '+t.disc:''].filter(Boolean).join(' · ')
-  details.append(make('b','',(t.number?t.number+'. ':'')+t.title),make('small','',label))
+  details.append(make('b','',t.filename),make('small','',label))
+  if(search.value.trim()&&t.location)details.append(make('small','',t.location))
   const play=make('button','playNow','В эфир сейчас'),add=make('button','enqueue','＋ В очередь')
   play.onclick=async()=>{
    if(!confirm('Включить «'+t.title+'» для всех слушателей сейчас?'))return
@@ -649,7 +654,7 @@ function openCatalog(focusSearch){
   const rev=++revision
   clearPortraits()
   const run=pageRun,term=search.value.trim()
-  const view=term?{path:'q='+encodeURIComponent(term),title:'Результаты поиска',page:searchPage}:stack.at(-1)
+  const view=term?{id:'root',title:'Результаты поиска',page:searchPage}:stack.at(-1)
   panel.scrollTop=0;trail.replaceChildren();box.replaceChildren();pager.replaceChildren()
   if(stack.length>1||term){
    const back=make('button','','‹ Назад')
@@ -657,44 +662,45 @@ function openCatalog(focusSearch){
    trail.append(back)
   }
   trail.append(make('b','',view.title))
+  if(!term&&stack.length>1)trail.append(make('small','pathLine',stack.map(v=>v.title).join(' / ')))
   status.textContent='Загрузка…'
   let result
-  try{result=await(await api('/catalog?page='+view.page+'&'+view.path)).json()}
+  try{result=await(await api('/folders?page='+view.page+'&folder='+encodeURIComponent(view.id)+'&q='+encodeURIComponent(term))).json()}
   catch(e){if(rev===revision)status.textContent=e.message;return}
   if(rev!==revision||!finder.isConnected||run!==pageRun||!panel.open)return
-  const {kind,total,rows}=result,jobs=[]
-  if(data.role==='admin'&&!term&&view.path.startsWith('album=')){
-   const all=make('button','albumAdd','＋ Весь альбом в очередь')
+  const {total,rows,page_size,songs}=result,jobs=[]
+  if(data.role==='admin'&&!term&&songs){
+   const all=make('button','albumAdd','＋ Треки этой папки в очередь')
    all.onclick=async()=>{
     all.disabled=true
     try{
-     const reply=await(await api('/album?id='+view.path.slice(6),'POST')).json()
-     status.textContent=reply.added?'Добавлено: '+numberOfTracks(reply.added):'Альбом уже в очереди'
+     const reply=await(await api('/enqueue-folder?id='+view.id,'POST')).json()
+     status.textContent=reply.added?'Добавлено: '+numberOfTracks(reply.added):'Треки уже в очереди'
      poll()
     }catch(e){status.textContent=e.message}
     finally{all.disabled=false}
    }
    trail.append(all)
   }
-  status.textContent=!total?'Ничего не найдено':kind==='songs'?numberOfTracks(total):
-    (kind==='albums'?'Альбомов: ':'Исполнителей: ')+total
-  box.className=kind==='songs'?'':'cards'
+  status.textContent=!total?'Нет музыкальных файлов':'Элементов: '+total
+  box.className=''
   for(const row of rows){
-   if(kind==='songs'){song(row,jobs);continue}
-   const card=make('button','card'),pic=picture(row,'portrait')
-   card.title=row.name
-   card.append(pic,make('b','',row.name),make('small','',[row.year,numberOfTracks(row.count)].filter(Boolean).join(' · ')))
-   card.onclick=()=>enter(row,kind)
-   box.append(card);jobs.push({pic,id:row.id,route:kind==='artists'?'/portrait':'/album-art'})
+   if(row.kind==='song'){song(row,jobs);continue}
+   const item=make('button','folderRow')
+   const glyph=make('span','folderGlyph','📁')
+   glyph.setAttribute('aria-hidden','true')
+   item.append(glyph,make('b','',row.name),make('span','','›'))
+   item.onclick=()=>enter(row)
+   box.append(item)
   }
   syncSongs(data)
   fillPictures(jobs,run)
-  if(total>12){
+  if(total>page_size){
    const prev=make('button','','‹ Ранее'),next=make('button','','Далее ›')
    function move(delta){if(term)searchPage+=delta;else view.page+=delta;display()}
-   prev.disabled=!view.page;next.disabled=(view.page+1)*12>=total
+   prev.disabled=!view.page;next.disabled=(view.page+1)*page_size>=total
    prev.onclick=()=>move(-1);next.onclick=()=>move(1)
-   pager.append(prev,make('small','',(view.page+1)+' / '+Math.ceil(total/12)),next)
+   pager.append(prev,make('small','',(view.page+1)+' / '+Math.ceil(total/page_size)),next)
   }
  }
  let searchPage=0
