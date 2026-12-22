@@ -30,6 +30,13 @@ class StudioSettingsTest(unittest.TestCase):
         save_settings(values, "", "Артист")
         self.assertEqual(read_settings()["artist"], "Артист")
 
+    def test_station_mode_saved(self):
+        values=["D:/Share/Music","Foreign / Hits","8000","/radio","secret","320","5"]
+        save_settings(values,"127.0.0.1",station_mode="2")
+        self.assertEqual(read_settings()["station_mode"],"2")
+        self.assertEqual(read_settings()["artist"],"Foreign / Hits")
+        self.assertNotIn("secret",(self.root/"settings.json").read_text("utf-8"))
+
     def test_recovery(self):
         self.assertEqual(read_settings(), {})
         (self.root / "settings.json").write_text("{")
