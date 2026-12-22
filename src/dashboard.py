@@ -15,6 +15,8 @@ BG, PANEL, WELL = "#17131d", "#211c28", "#302937"
 SIDEBAR, BORDER = "#1c1722", "#403747"
 FG, MUTED, RED, GREEN = "#f8f4f8", "#b8aebd", "#ff8277", "#72e0af"
 FONT = "Segoe UI"
+REFRESH_MS = 250
+GEOMETRY_SETTLE_SECONDS = .20
 
 
 def rounded_image(root, fill, border=None, radius=10, size=(44,28)):
@@ -131,6 +133,14 @@ def button(parent,text,command,primary=False):
                       style="Primary.TButton" if primary else "Action.TButton",takefocus=True)
 
 
+def configure_changed(widget, **options):
+    """Avoid invalidating Tk widget layouts/paint when the displayed value is unchanged."""
+    changed = {name: value for name, value in options.items()
+               if str(widget.cget(name)) != str(value)}
+    if changed:
+        widget.configure(**changed)
+
+
 def bind_field(field):
     value=tk.StringVar(value=field.get())
     field.configure(textvariable=value)
@@ -173,6 +183,9 @@ class Dashboard:
         root.minsize(1120,720)
         root.after_idle(lambda:dark_caption(root))
         self.last_image=self.ready=self.loading=self.photo=None
+        self.graph_items=self.graph_state=None
+        self.last_geometry_change=float("-inf")
+        root.bind("<Configure>",self.geometry_changed,add="+")
         self.values=[bind_field(f) for f in studio.fields]
         self.role=bind_field(studio.access)
         self.role.trace_add("write",studio.update_link)
@@ -304,7 +317,7 @@ class Dashboard:
         self.section="Эфир"
         self.root.bind("<Escape>",lambda event:self.view("Эфир")
                        if self.section!="Эфир" and event.widget.winfo_toplevel()==root else None)
-        root.after(100,self.tick)
+        root.after(REFRESH_MS,self.tick)
 
     def settings(self):
         w=self.s.settings_window
@@ -533,6 +546,12 @@ class Dashboard:
         query.trace_add("write",search_changed if library else refresh)
         refresh()
 
+    def geometry_changed(self, event):
+        # A toplevel bind also receives Configure events from its children.
+        # Only the main window moving/resizing should suspend the visual refresh.
+        if event.widget is self.root:
+            self.last_geometry_change=time.monotonic()
+
     def paint(self,t):
         c=self.canvas
         width,height=c.winfo_width(),c.winfo_height()
@@ -542,15 +561,23 @@ class Dashboard:
         if self.ready:
             tag,img=self.ready
             self.ready=self.loading=None
-            if tag==wanted and img is not None:
-                self.photo=ImageTk.PhotoImage(img)
+            if tag==wanted:
                 c.delete("all")
-                c.create_image(0,0,image=self.photo,anchor="nw")
+                self.photo=ImageTk.PhotoImage(img,master=self.root) if img is not None else None
+                if self.photo:
+                    c.create_image(0,0,image=self.photo,anchor="nw")
+                else:
+                    c.create_text(width//2,height//2,text="♫",font=(FONT,-60),fill=BORDER)
         if wanted==self.last_image or self.loading:
             return
+        previous=self.last_image
         self.last_image=wanted
-        c.delete("all")
-        c.create_text(width//2,height//2,text="♫",font=(FONT,-60),fill=BORDER)
+        # Keep the existing artwork during a size-only change. The new image
+        # replaces it once the worker finishes, without flashing the placeholder.
+        if previous is None or previous[0]!=wanted[0] or self.photo is None:
+            c.delete("all")
+            self.photo=None
+            c.create_text(width//2,height//2,text="♫",font=(FONT,-60),fill=BORDER)
         if t:
             self.loading=wanted
             player=SimpleNamespace(root=self.s.root,tracks={key(t):t})
@@ -565,17 +592,42 @@ class Dashboard:
     def draw(self,pos,duration):
         g=self.graph
         w=g.winfo_width()
-        g.delete("all")
-        left,right=5,max(5,w-5)
-        g.create_line(left,8,right,8,width=5,fill=WELL,capstyle="round")
-        if duration:
-            end=left+(right-left)*max(0,min(1,pos/duration))
-            g.create_line(left,8,end,8,width=5,fill=RED,capstyle="round")
-            g.create_oval(end-4,4,end+4,12,fill=RED,outline="")
-        for x,anchor,value in [(0,"w",clock(pos)),(w,"e","−"+clock(duration-pos))]:
-            g.create_text(x,26,anchor=anchor,text=value,font=(FONT,-13),fill=MUTED)
+        if w<10:
+            return
+        left,right=5,w-5
+        end=round(left+(right-left)*max(0,min(1,pos/duration))) if duration else left
+        state=(w,end,bool(duration),clock(pos),"−"+clock(duration-pos))
+        if self.graph_state==state:
+            return
+        self.graph_state=state
+        _,_,visible,elapsed,remaining=state
+        visibility="normal" if visible else "hidden"
+        if self.graph_items is None:
+            self.graph_items=(
+                g.create_line(left,8,right,8,width=5,fill=WELL,capstyle="round"),
+                g.create_line(left,8,end,8,width=5,fill=RED,capstyle="round",state=visibility),
+                g.create_oval(end-4,4,end+4,12,fill=RED,outline="",state=visibility),
+                g.create_text(0,26,anchor="w",text=elapsed,font=(FONT,-13),fill=MUTED),
+                g.create_text(w,26,anchor="e",text=remaining,font=(FONT,-13),fill=MUTED))
+            return
+        base,progress,dot,passed,remain=self.graph_items
+        g.coords(base,left,8,right,8)
+        g.coords(progress,left,8,end,8)
+        g.coords(dot,end-4,4,end+4,12)
+        g.coords(remain,w,26)
+        g.itemconfigure(progress,state=visibility)
+        g.itemconfigure(dot,state=visibility)
+        g.itemconfigure(passed,text=elapsed)
+        g.itemconfigure(remain,text=remaining)
 
     def tick(self):
+        self.root.after(REFRESH_MS,self.tick)
+        # Windows/RDP should be free to repaint the window while the user
+        # drags it; the encoder and Studio's event polling are independent.
+        if time.monotonic()-self.last_geometry_change < GEOMETRY_SETTLE_SECONDS:
+            return
+        if self.root.state()=="iconic":
+            return
         s=self.s
         m,p=s.monitor,s.mobile
         if self.names is not s.artists:
@@ -592,24 +644,24 @@ class Dashboard:
                 widget.state(["disabled"] if s.busy else ["!disabled"])
                 if i<2 and not s.busy:
                     widget.state(["readonly"])
-        self.play.configure(text=("■   Остановить эфир" if s.next.instate(["!disabled"]) else "Отменить") if s.busy
+        configure_changed(self.play,text=("■   Остановить эфир" if s.next.instate(["!disabled"]) else "Отменить") if s.busy
                             else "▶   Начать эфир" if tracks else "Настроить")
+        url=s.selected_url()
         for b,enabled in [(self.scan,not s.busy),(self.next,live and not snap.get("fade")),
-                          (self.heart,p and t),(self.copy,s.selected_url()),(self.qr,s.selected_url())]:
-            b.configure(state="normal" if enabled else "disabled")
+                          (self.heart,p and t),(self.copy,url),(self.qr,url)]:
+            configure_changed(b,state="normal" if enabled else "disabled")
         liked=p and t and key(t) in p.favorites
-        self.heart.configure(text="♥" if liked else "♡",style="Favorite.TButton" if liked else "Action.TButton")
-        self.station.configure(text=station_title(s.artists,name)+" Radio" if name else "ArtistRadio")
-        self.live.configure(text="●  В ЭФИРЕ" if live else "●  ОЖИДАНИЕ",fg=RED if live else MUTED)
-        self.connected.configure(text="●  Icecast" if live else "○  Icecast",fg=GREEN if live else MUTED)
-        self.message.configure(text=s.status.get()[:85])
-        self.elapsed.configure(text="В эфире  "+clock(time.monotonic()-m.started) if live else "0:00")
-        self.footer_live.configure(text="●  В эфире" if live else "○  Эфир остановлен",fg=GREEN if live else MUTED)
-        self.song.configure(text=(t.title or t.path.stem) if t else "Эфир остановлен")
-        self.artist.configure(text=t.artist if t else station_title(s.artists,name) or "Выбери станцию")
+        configure_changed(self.heart,text="♥" if liked else "♡",style="Favorite.TButton" if liked else "Action.TButton")
+        configure_changed(self.station,text=station_title(s.artists,name)+" Radio" if name else "ArtistRadio")
+        configure_changed(self.live,text="●  В ЭФИРЕ" if live else "●  ОЖИДАНИЕ",fg=RED if live else MUTED)
+        configure_changed(self.connected,text="●  Icecast" if live else "○  Icecast",fg=GREEN if live else MUTED)
+        configure_changed(self.message,text=s.status.get()[:85])
+        configure_changed(self.elapsed,text="В эфире  "+clock(time.monotonic()-m.started) if live else "0:00")
+        configure_changed(self.footer_live,text="●  В эфире" if live else "○  Эфир остановлен",fg=GREEN if live else MUTED)
+        configure_changed(self.song,text=(t.title or t.path.stem) if t else "Эфир остановлен")
+        configure_changed(self.artist,text=t.artist if t else station_title(s.artists,name) or "Выбери станцию")
         queue=snap.get("queue") or ([info(m.upcoming)] if m.upcoming else [])
-        self.future.configure(text=" — ".join([queue[0]["artist"],queue[0]["title"]]) if queue else "—")
+        configure_changed(self.future,text=" — ".join([queue[0]["artist"],queue[0]["title"]]) if queue else "—")
         if self.section=="Эфир":
             self.paint(t or (tracks[0] if tracks else None))
             self.draw(snap.get("position",m.frames/RATE),(t.duration or 0) if t else 0)
-        self.root.after(100,self.tick)
