@@ -8,7 +8,7 @@ from tkinter import ttk, messagebox
 
 from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 
-from src.mobile import FolderCatalog, cover, info, key
+from src.mobile import FolderCatalog, cover, info, key, station_title
 from src.streaming.direct import RATE
 
 BG, PANEL, WELL = "#15111a", "#211b26", "#302733"
@@ -147,7 +147,7 @@ class Dashboard:
         self.connected=label(controls,"Icecast",13,MUTED)
         self.connected.grid(row=0,column=1,sticky="e")
         self.inputs=[]
-        for row,(name,index) in enumerate([("Исполнитель",1),("Кбит/с",5),("Переход, с",6),("Порт",2),("Поток",3)],1):
+        for row,(name,index) in enumerate([("Станция",1),("Кбит/с",5),("Переход, с",6),("Порт",2),("Поток",3)],1):
             label(controls,name,14,MUTED).grid(row=row,column=0,pady=10,sticky="w",padx=(0,10))
             if index in (1,5):
                 w=ttk.Combobox(controls,textvariable=self.values[index],state="readonly",width=17,
@@ -187,7 +187,7 @@ class Dashboard:
         self.heart.pack(side="right")
         self.song=label(title,"Эфир остановлен",22,FG,True)
         self.song.pack(fill="x")
-        self.artist=label(center,"Выбери исполнителя",16,RED)
+        self.artist=label(center,"Выбери станцию",16,RED)
         self.artist.pack(fill="x")
         self.graph=tk.Canvas(center,bg=BG,height=32,highlightthickness=0,width=20)
         self.graph.pack(fill="x",pady=6)
@@ -474,13 +474,13 @@ class Dashboard:
             b.configure(state="normal" if enabled else "disabled")
         liked=p and t and key(t) in p.favorites
         self.heart.configure(text="♥" if liked else "♡",fg=RED if liked else FG)
-        self.station.configure(text=name+" Radio" if name else "ArtistRadio")
+        self.station.configure(text=station_title(s.artists,name)+" Radio" if name else "ArtistRadio")
         self.live.configure(text="●  В ЭФИРЕ" if live else "●  ОЖИДАНИЕ",fg=RED if live else MUTED)
         self.connected.configure(text="●  Icecast" if live else "○  Icecast",fg=GREEN if live else MUTED)
         self.message.configure(text=s.status.get()[:85])
         self.elapsed.configure(text=clock(time.monotonic()-m.started if live else 0))
         self.song.configure(text=(t.title or t.path.stem) if t else "Эфир остановлен")
-        self.artist.configure(text=t.artist if t else name or "Выбери исполнителя")
+        self.artist.configure(text=t.artist if t else station_title(s.artists,name) or "Выбери станцию")
         queue=snap.get("queue") or ([info(m.upcoming)] if m.upcoming else [])
         self.future.configure(text="Далее   •   "+(" — ".join([queue[0]["artist"],queue[0]["title"]]) if queue else "—"))
         self.paint(t or (tracks[0] if tracks else None))
