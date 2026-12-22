@@ -1,0 +1,106 @@
+import json
+import shutil
+import tempfile
+import unittest
+import wave
+from contextlib import closing
+from http.client import HTTPConnection
+from pathlib import Path
+from threading import Event
+from urllib.parse import quote
+
+import numpy as np
+from PIL import Image
+
+from src.library.models import Track
+from src.mobile import Mobile, key
+from src.streaming.direct import RATE, program
+
+
+class CatalogTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.skip = Event()
+        self.a = Track(path=self.root/"station.wav", artist="Station", title="Auto",
+                       album="Live", duration=12)
+        self.songs = [Track(path=self.root/f"{n}.wav", artist="Тест", album="Demo",
+                            year=2020, track=n, title=f"Песня {n}", duration=12)
+                      for n in range(1, 16)]
+        self.p = Mobile("127.0.0.1", self.root,
+                        {"Station":[self.a], "Тест":self.songs[::-1]},
+                        "Station", 8000, "/radio", self.skip, web_port=0)
+        self.addCleanup(self.p.close)
+
+    def call(self, path, auth=True):
+        client = HTTPConnection(*self.p.server.server_address, timeout=3)
+        method = "POST" if path.startswith(("/enqueue", "/play")) else "GET"
+        try:
+            headers = {"Authorization":"Bearer "+self.p.token} if auth else {}
+            client.request(method, path, headers=headers)
+            response = client.getresponse()
+            return response.status, response.read()
+        finally:
+            client.close()
+
+    def get(self, path):
+        code, body = self.call(path)
+        self.assertEqual(code, 200)
+        return json.loads(body)
+
+    def test_browse_and_search(self):
+        artists = self.get("/catalog")
+        self.assertEqual(artists["total"], 2)
+        artist = next(r for r in artists["rows"] if r["name"]=="Тест")
+        album = self.get("/catalog?artist="+artist["id"])["rows"][0]
+        self.assertEqual((album["year"],album["count"]), (2020,15))
+        tracks = self.get("/catalog?album="+album["id"])
+        self.assertEqual([r["number"] for r in tracks["rows"]],list(range(1,13)))
+        self.assertEqual(tracks["rows"][1]["album_id"], album["id"])
+        query = quote("тЕст 2020 demo")
+        result = self.get("/catalog?q="+query+"&page=1")
+        self.assertEqual(len(result["rows"]),3)
+        self.assertNotIn("path",result["rows"][0])
+        Image.new("RGB",(300,300),"yellow").save(self.root/"cover.jpg")
+        self.assertEqual(self.call("/album-art?id="+album["id"])[0],200)
+
+    def test_access_and_duplicates(self):
+        path = "/enqueue?id="+key(self.songs[0])
+        for url in (path, "/play?id="+key(self.a), "/catalog", "/album-art"):
+            self.assertEqual(self.call(url,False)[0],403)
+        self.assertEqual(self.call(path)[0],409)
+        self.p.begin(self.a,self.a,0,1,RATE)
+        self.assertEqual(self.call("/play?id=invalid")[0],404)
+        self.assertEqual(self.call(path)[0],202)
+        self.assertEqual(self.call(path)[0],204)
+        self.assertEqual(self.call("/play?id="+key(self.songs[0]))[0],202)
+        self.assertEqual(len(self.get("/status")["queue"]),2)
+        self.assertTrue(self.skip.is_set())
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires FFmpeg")
+    def test_now_then_fifo_then_station(self):
+        songs = self.songs[:3]
+        for n,t in enumerate([self.a]+songs,1):
+            with wave.open(str(t.path),"wb") as w:
+                w.setparams((2,2,RATE,0,"NONE",""))
+                w.writeframes(np.full((12*RATE,2),n*1000,dtype="<i2").tobytes())
+        seen=[]
+        with closing(program([self.a],5,seen.append,Event(),self.skip,self.p)) as audio:
+            next(audio)
+            for track in songs[:2]:
+                self.assertEqual(self.call("/enqueue?id="+key(track))[0],202)
+            self.assertFalse(self.skip.is_set())
+            self.assertEqual(self.call("/play?id="+key(songs[2]))[0],202)
+            state=self.get("/status")
+            self.assertEqual([t["title"] for t in state["queue"]],
+                             ["Песня 3","Песня 1","Песня 2","Auto"])
+            for index,(left,right) in enumerate([(1,4),(4,2),(2,3),(3,1)],2):
+                while len(seen)<index:
+                    block=next(audio)
+                    self.p.advance(len(block))
+                self.assertEqual(len(block),5*RATE)
+                self.assertEqual(block[0,0],left*1000)
+                self.assertEqual(block[-1,0],right*1000)
+                self.assertAlmostEqual(int(block[len(block)//2,0]),500*(left+right),delta=1)
+            self.assertEqual(self.get("/status")["station"],"Station Radio")
