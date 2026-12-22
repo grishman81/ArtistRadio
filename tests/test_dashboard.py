@@ -63,6 +63,20 @@ class DashboardTests(unittest.TestCase):
                 d.tick()
                 self.assertEqual(d.values[2].get(),"8000")
                 self.assertEqual(d.role.get(),"Гость")
+                music=Path(tmp)/"Music"
+                s.root=music
+                d.values[0].set(str(music))
+                a=Track(path=music/"Foreign"/"Hits"/"a.mp3",artist="A")
+                b=Track(path=music/"Foreign"/"Hits"/"b.mp3",artist="B")
+                s.tag_groups={"A":[a],"B":[b]}
+                s.regroup_stations("")
+                self.assertEqual(list(s.artists),["Foreign / Hits"])
+                self.assertEqual(s.fields[1].get(),"Foreign / Hits")
+                s.station_mode.set("Папки первого уровня")
+                s.change_station_mode()
+                self.assertEqual(s.fields[1].get(),"Foreign")
+                self.assertEqual(len(s.artists["Foreign"]),2)
+
                 for name in ("Станции","Медиатека","Избранное","История","Очередь","Эфир"):
                     d.view(name)
                 d.settings()
