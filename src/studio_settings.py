@@ -8,7 +8,7 @@ import tempfile
 
 
 FIELDS = ("folder", "artist", "port", "mount", None, "bitrate", "fade")
-KEYS = {name for name in FIELDS if name} | {"host"}
+KEYS = {name for name in FIELDS if name} | {"host", "station_mode"}
 
 
 def profile():
@@ -37,10 +37,12 @@ def write_atomic(path, text):
         name.unlink(missing_ok=True)
 
 
-def save_settings(values, host, previous_artist=""):
+def save_settings(values, host, previous_artist="", *, station_mode=None):
     data = {k: v for k, v in zip(FIELDS, values, strict=True) if k}
     data["host"] = host.strip()
     data["artist"] = data["artist"] or previous_artist
+    if station_mode in ("auto", "1", "2"):
+        data["station_mode"] = station_mode
     write_atomic(profile() / "settings.json", json.dumps(data, ensure_ascii=False, indent=2))
     return data
 
