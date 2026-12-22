@@ -11,9 +11,39 @@ from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 from src.mobile import FolderCatalog, cover, info, key, station_title
 from src.streaming.direct import RATE
 
-BG, PANEL, WELL = "#15111a", "#211b26", "#302733"
-FG, MUTED, RED, GREEN = "#fff8fa", "#bfb3c1", "#ff786e", "#69e5ae"
+BG, PANEL, WELL = "#17131d", "#211c28", "#302937"
+SIDEBAR, BORDER = "#1c1722", "#403747"
+FG, MUTED, RED, GREEN = "#f8f4f8", "#b8aebd", "#ff8277", "#72e0af"
 FONT = "Segoe UI"
+
+
+def rounded_image(root, fill, border=None, radius=12, size=(60,40)):
+    # Render at 3x for crisp antialiased corners on standard and high DPI desktops.
+    w,h=size
+    im=Image.new("RGBA",(w*3,h*3))
+    ImageDraw.Draw(im).rounded_rectangle((0,0,w*3-1,h*3-1),radius=radius*3,
+                                        fill=fill,outline=border,width=3 if border else 0)
+    return ImageTk.PhotoImage(im.resize(size,Image.Resampling.LANCZOS),master=root)
+
+
+def dark_caption(window):
+    """Use the Windows native dark title bar where available."""
+    try:
+        import ctypes
+        if not hasattr(ctypes,"windll"):
+            return
+        window.update_idletasks()
+        get_parent=ctypes.windll.user32.GetParent
+        get_parent.argtypes=[ctypes.c_void_p]
+        get_parent.restype=ctypes.c_void_p
+        hwnd=get_parent(window.winfo_id())
+        enabled=ctypes.c_int(1)
+        set_attr=ctypes.windll.dwmapi.DwmSetWindowAttribute
+        set_attr.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_void_p,ctypes.c_uint]
+        if hwnd:
+            set_attr(hwnd,20,ctypes.byref(enabled),ctypes.sizeof(enabled))
+    except (AttributeError,OSError,tk.TclError):
+        pass
 
 
 def clock(seconds):
@@ -40,18 +70,53 @@ class Monitor:
 
 def theme(root):
     root.configure(bg=BG)
-    style = ttk.Style(root)
+    style=ttk.Style(root)
     style.theme_use("clam")
     style.configure(".",background=PANEL,foreground=FG,font=(FONT,-14),
-                    fieldbackground=WELL,bordercolor=WELL,lightcolor=WELL,darkcolor=WELL,
-                    arrowcolor=FG,insertcolor=FG,selectbackground="#873f4a",selectforeground=FG)
-    style.configure("TButton",background=WELL,padding=(11,8))
-    style.map("TButton",background=[("active","#503946")],foreground=[("disabled","#908592")])
-    style.map("TCombobox",fieldbackground=[("readonly",WELL)],foreground=[("readonly",FG)])
+                    fieldbackground=WELL,bordercolor=BORDER,lightcolor=WELL,darkcolor=WELL,
+                    arrowcolor=FG,insertcolor=FG,selectbackground="#75434c",selectforeground=FG)
+    style.configure("TEntry",padding=(10,8))
+    style.configure("TCombobox",padding=(8,7))
+    style.map("TCombobox",fieldbackground=[("disabled","#282330"),("readonly",WELL)],
+              foreground=[("disabled",MUTED),("readonly",FG)])
+    style.map("TEntry",fieldbackground=[("disabled","#282330")],foreground=[("disabled",MUTED)])
     style.map("TCheckbutton",background=[("active",PANEL)])
     root.option_add("*TCombobox*Listbox.background",WELL)
     root.option_add("*TCombobox*Listbox.foreground",FG)
-    root.option_add("*TCombobox*Listbox.selectBackground","#873f4a")
+    root.option_add("*TCombobox*Listbox.selectBackground","#75434c")
+    # Keep Tk's native focus, keyboard and disabled behavior; draw only the button surface.
+    root._studio_images=[]
+    for name,palette,ink,anchor in [
+        ("Action",(WELL,"#3d3346","#514050","#282330"),FG,"center"),
+        ("Primary",(RED,"#ff9b91","#e5685e","#44313a"),"#261419","center"),
+        ("Navigation",(SIDEBAR,"#342b3b","#413442",SIDEBAR),FG,"w"),
+        ("Selected",("#55323f","#663d49","#71414d","#55323f"),RED,"w"),
+        ("Favorite",("#492a38","#663b49","#753e4a","#282330"),RED,"center"),
+    ]:
+        normal,hover,pressed,disabled=[rounded_image(root,color,
+            BORDER if name=="Action" else None) for color in palette]
+        focus=rounded_image(root,palette[0],RED)
+        root._studio_images.extend([normal,hover,pressed,disabled,focus])
+        element="Studio."+name+".border"
+        style.element_create(element,"image",normal,("disabled",disabled),
+                             ("pressed",pressed),("active",hover),("focus",focus),
+                             border=14,sticky="nsew")
+        st=name+".TButton"
+        style.layout(st,[(element,{"sticky":"nsew","children":[
+            ("Button.padding",{"sticky":"nsew","children":[("Button.label",{"sticky":"nsew"})]})]})])
+        style.configure(st,background=BG,foreground=ink,anchor=anchor,padding=(14,11),
+                        font=(FONT,-14,"bold"))
+        style.map(st,foreground=[("disabled","#9b909e")])
+    style.configure("Horizontal.TScale",background=RED,troughcolor=WELL,
+                    bordercolor=WELL,lightcolor=RED,darkcolor=RED)
+    style.configure("TButton",background=WELL,padding=(12,8))
+    style.map("TButton",background=[("active","#44364a")],foreground=[("disabled",MUTED)])
+    style.configure("Studio.Treeview",background=PANEL,fieldbackground=PANEL,foreground=FG,
+                    borderwidth=0,rowheight=34,font=(FONT,-15))
+    style.map("Studio.Treeview",background=[("selected","#533442")],foreground=[("selected",FG)])
+    style.configure("Studio.Treeview.Heading",background=WELL,foreground=MUTED,
+                    padding=(9,8),font=(FONT,-13,"bold"),relief="flat")
+    style.map("Studio.Treeview.Heading",background=[("active",WELL)])
 
 
 def label(parent,text="",size=15,color=FG,bold=False,**kw):
@@ -60,11 +125,8 @@ def label(parent,text="",size=15,color=FG,bold=False,**kw):
 
 
 def button(parent,text,command,primary=False):
-    return tk.Button(parent,text=text,command=command,bg=RED if primary else WELL,
-                     fg="#230f15" if primary else FG,activebackground="#934849",
-                     activeforeground=FG,disabledforeground="#947f90",relief="flat",
-                     bd=0,highlightthickness=0,cursor="hand2",font=(FONT,-15,"bold"),
-                     padx=10,pady=9)
+    return ttk.Button(parent,text=text,command=command,
+                      style="Primary.TButton" if primary else "Action.TButton",takefocus=True)
 
 
 def bind_field(field):
@@ -82,17 +144,24 @@ def artwork(player,track,side,width,height):
             return None
         im.thumbnail((1200,1200))
         square=ImageOps.fit(ImageOps.exif_transpose(im).convert("RGB"),(side,side))
-    glow=ImageOps.fit(square,(64,48)).filter(ImageFilter.GaussianBlur(10))
-    glow=Image.blend(Image.new("RGB",(64,48),BG),glow,.38).resize((width,height))
-    edge=Image.new("L",(width,height))
-    draw=ImageDraw.Draw(edge)
-    for i in range(32):
-        draw.rectangle((i,i,width-i-1,height-i-1),outline=round(i*255/31))
-    edge.paste(255,(32,32,width-32,height-32))
-    out=Image.composite(glow,Image.new("RGB",(width,height),BG),edge)
+    # Draw a softly colored backdrop using the real album art and a vignette.
+    glow=ImageOps.fit(square,(width,height)).filter(ImageFilter.GaussianBlur(max(28,side//8)))
+    glow=Image.blend(Image.new("RGB",(width,height),BG),glow,.48)
+    mask=Image.new("L",(width,height))
+    draw=ImageDraw.Draw(mask)
+    feather=max(18,min(64,min(width,height)//5))
+    for i in range(feather):
+        draw.rounded_rectangle((i,i,width-i-1,height-i-1),radius=max(0,24-i//3),
+                               outline=round(255*i/max(1,feather-1)))
+    draw.rectangle((feather,feather,width-feather-1,height-feather-1),fill=255)
+    out=Image.composite(glow,Image.new("RGB",(width,height),BG),mask)
+    shadow=Image.new("L",(width,height))
+    x,y=(width-side)//2,(height-side)//2
+    ImageDraw.Draw(shadow).rounded_rectangle((x+1,y+7,x+side-1,y+side+6),radius=20,fill=160)
+    out=Image.composite(Image.new("RGB",(width,height),"#0d0911"),out,shadow.filter(ImageFilter.GaussianBlur(12)))
     mask=Image.new("L",square.size)
-    ImageDraw.Draw(mask).rounded_rectangle((0,0,side-1,side-1),radius=18,fill=255)
-    out.paste(square,((width-side)//2,(height-side)//2),mask)
+    ImageDraw.Draw(mask).rounded_rectangle((0,0,side-1,side-1),radius=min(20,side//8),fill=255)
+    out.paste(square,(x,y),mask)
     return out
 
 
@@ -100,8 +169,9 @@ class Dashboard:
     def __init__(self,studio):
         self.s=studio
         root=self.root=studio.window
-        root.geometry(f"{min(1380,root.winfo_screenwidth()-40)}x{min(870,root.winfo_screenheight()-90)}")
+        root.geometry(f"{min(1440,root.winfo_screenwidth()-40)}x{min(900,root.winfo_screenheight()-90)}")
         root.minsize(1000,620)
+        root.after_idle(lambda:dark_caption(root))
         self.last_image=self.ready=self.loading=self.photo=None
         self.values=[bind_field(f) for f in studio.fields]
         self.role=bind_field(studio.access)
@@ -109,103 +179,136 @@ class Dashboard:
         self.main=tk.Frame(root,bg=BG)
         root.rowconfigure(0,weight=1)
         self.main.grid(sticky="nsew")
-        footer=tk.Frame(self.main,bg=PANEL,padx=18,pady=10)
+        footer=tk.Frame(self.main,bg=SIDEBAR,padx=20,pady=9,highlightbackground=BORDER,highlightthickness=1)
         footer.pack(side="bottom",fill="x")
-        self.elapsed=label(footer,"00:00",14)
+        self.elapsed=label(footer,"0:00",13)
         self.elapsed.pack(side="right")
-        self.stats=label(footer,"MP3    •    44,1 кГц    •    Стерео",14,MUTED)
-        self.stats.pack(side="left")
+        self.footer_live=label(footer,"○  Эфир остановлен",13,MUTED)
+        self.footer_live.pack(side="left")
+        self.stats=label(footer,"MP3  ·  44,1 кГц  ·  Стерео",13,MUTED)
+        self.stats.pack(side="left",padx=18)
         self.message=label(footer,"",13,MUTED)
-        self.message.pack(side="left",padx=20,fill="x",expand=True)
-        sidebar=tk.Frame(self.main,bg="#1b151f",padx=12,pady=20)
+        self.message.pack(side="left",fill="x",expand=True)
+        sidebar=tk.Frame(self.main,bg=SIDEBAR,padx=12,pady=20,width=208)
         sidebar.pack(side="left",fill="y")
-        label(sidebar,"▥  ArtistRadio",22,RED,True).pack(anchor="w",padx=8)
-        label(sidebar,"STUDIO   /   2.0",12,MUTED,True).pack(anchor="w",padx=10,pady=(4,34))
-        for title in ("Эфир","Станции","Медиатека","Очередь","Избранное","История"):
-            b=button(sidebar,title,lambda t=title:self.view(t))
-            b.configure(anchor="w",width=15,bg="#773941" if title=="Эфир" else sidebar["bg"])
+        sidebar.pack_propagate(False)
+        brand=tk.Frame(sidebar,bg=SIDEBAR)
+        brand.pack(fill="x",padx=8,pady=(0,30))
+        label(brand,"▥",25,RED,True).pack(side="left",padx=(0,8))
+        logo=tk.Frame(brand,bg=SIDEBAR)
+        logo.pack(side="left")
+        label(logo,"ArtistRadio",21,FG,True).pack(anchor="w")
+        label(logo,"STUDIO  2.0",11,MUTED,True).pack(anchor="w",pady=(1,0))
+        self.nav={}
+        for title,icon in [("Эфир","◉"),("Станции","▦"),("Медиатека","♫"),("Очередь","☷"),("Избранное","♡"),("История","◷")]:
+            b=button(sidebar,icon+"   "+title,lambda t=title:self.view(t))
+            b.configure(style="Selected.TButton" if title=="Эфир" else "Navigation.TButton")
             b.pack(fill="x",pady=3)
-        button(sidebar,"Настройки",self.settings).pack(side="bottom",fill="x")
-        self.scan=button(sidebar,"Сканировать",lambda: None if studio.busy else studio.index())
+            self.nav[title]=b
+        button(sidebar,"⚙   Настройки",self.settings).pack(side="bottom",fill="x")
+        self.scan=button(sidebar,"↻   Сканировать",lambda: None if studio.busy else studio.index())
         self.scan.pack(side="bottom",fill="x",pady=8)
-        area=tk.Frame(self.main,bg=BG,padx=22,pady=16)
+        area=tk.Frame(self.main,bg=BG,padx=24,pady=16)
         area.pack(fill="both",expand=True)
         top=tk.Frame(area,bg=BG)
-        top.pack(fill="x",pady=(0,12))
-        label(top,textvariable=studio.count,size=15).pack(side="right")
-        self.station=label(top,"ArtistRadio",26,FG,True)
+        top.pack(fill="x",pady=(0,14))
+        indicator=tk.Frame(top,bg=PANEL,padx=12,pady=9,highlightbackground=BORDER,highlightthickness=1)
+        indicator.pack(side="right",anchor="n",padx=(10,0))
+        label(indicator,"◉",15,RED).pack(side="left",padx=(0,7))
+        label(indicator,textvariable=studio.count,size=14).pack(side="left")
+        self.station=label(top,"ArtistRadio",27,FG,True)
         self.station.pack(fill="x")
-        self.live=label(top,"●  ОЖИДАНИЕ",13,RED,True)
+        self.live=label(top,"●  ОЖИДАНИЕ",13,MUTED,True)
         self.live.pack(fill="x",pady=(4,0))
-        right=tk.Frame(area,bg=BG,width=352)
-        right.pack(side="right",fill="y",padx=(20,0))
+        self.content=tk.Frame(area,bg=BG)
+        self.content.pack(fill="both",expand=True)
+        self.home=tk.Frame(self.content,bg=BG)
+        self.home.pack(fill="both",expand=True)
+        right=tk.Frame(self.home,bg=BG,width=342)
+        right.pack(side="right",fill="y",padx=(22,0))
         right.pack_propagate(False)
-        controls=tk.Frame(right,bg=PANEL,padx=14,pady=12)
+        controls=tk.Frame(right,bg=PANEL,padx=16,pady=10,highlightbackground=BORDER,highlightthickness=1)
         controls.pack(fill="x")
         controls.columnconfigure(1,weight=1)
-        label(controls,"Вещание",21,FG,True).grid(row=0,column=0,sticky="w")
-        self.connected=label(controls,"Icecast",13,MUTED)
-        self.connected.grid(row=0,column=1,sticky="e")
+        label(controls,"Вещание",20,FG,True).grid(row=0,column=0,sticky="w",pady=(0,6))
+        self.connected=label(controls,"○ Icecast",12,MUTED)
+        self.connected.grid(row=0,column=1,sticky="e",pady=(0,6))
         self.inputs=[]
-        for row,(name,index) in enumerate([("Станция",1),("Кбит/с",5),("Переход, с",6),("Порт",2),("Поток",3)],1):
-            label(controls,name,14,MUTED).grid(row=row,column=0,pady=10,sticky="w",padx=(0,10))
+        for row,(name,index) in enumerate([("Станция",1),("Кбит/с",5),("Crossfade",6),("Порт",2),("Поток",3)],1):
+            label(controls,name,13,MUTED).grid(row=row,column=0,pady=4,sticky="w",padx=(0,10))
             if index in (1,5):
-                w=ttk.Combobox(controls,textvariable=self.values[index],state="readonly",width=17,
+                w=ttk.Combobox(controls,textvariable=self.values[index],state="readonly",width=15,
                                values=() if index==1 else ("128","192","256","320"))
+                w.grid(row=row,column=1,sticky="ew")
             elif index==6:
-                w=tk.Scale(controls,variable=self.values[6],from_=0,to=12,resolution=.5,
-                           orient="horizontal",bg=PANEL,fg=FG,troughcolor=WELL,activebackground=RED,
-                           highlightthickness=0,bd=0,sliderlength=16,font=(FONT,-12))
+                fade=tk.Frame(controls,bg=PANEL)
+                fade.grid(row=row,column=1,sticky="ew")
+                label(fade,textvariable=self.values[6],size=13,color=RED).pack(side="right",padx=(6,0))
+                w=ttk.Scale(fade,variable=self.values[6],from_=0,to=12,orient="horizontal",
+                            command=lambda value:self.values[6].set(str(round(float(value)*2)/2)))
+                w.pack(side="left",fill="x",expand=True)
             else:
-                w=ttk.Entry(controls,textvariable=self.values[index],width=17)
-            w.grid(row=row,column=1,sticky="ew")
+                w=ttk.Entry(controls,textvariable=self.values[index],width=15)
+                w.grid(row=row,column=1,sticky="ew")
             self.inputs.append(w)
-        access=tk.Frame(right,bg=PANEL,padx=14,pady=12)
-        access.pack(fill="both",expand=True,pady=(12,0))
+        access=tk.Frame(right,bg=PANEL,padx=16,pady=10,highlightbackground=BORDER,highlightthickness=1)
+        access.pack(fill="x",pady=(14,0))
         ah=tk.Frame(access,bg=PANEL)
         ah.pack(fill="x")
         ttk.Checkbutton(ah,text="HTTPS",variable=studio.public,command=studio.update_link).pack(side="right")
         label(ah,"Доступ к эфиру",19,FG,True).pack(side="left")
+        label(access,"Роль слушателя",13,MUTED).pack(fill="x",pady=(8,4))
         self.roles=ttk.Combobox(access,textvariable=self.role,state="readonly",values=list(studio.roles))
-        self.roles.pack(fill="x",pady=9)
-
-        label(access,textvariable=studio.link,size=13,color=MUTED).pack(fill="x")
+        self.roles.pack(fill="x")
+        linkbox=tk.Frame(access,bg=WELL,padx=10,pady=9)
+        linkbox.pack(fill="x",pady=(8,0))
+        label(linkbox,textvariable=studio.link,size=12,color=MUTED,wraplength=275,justify="left").pack(fill="x")
         links=tk.Frame(access,bg=PANEL)
         links.pack(fill="x",pady=(10,0))
         self.qr=button(links,"QR-код",studio.show_qr)
-        self.qr.pack(side="left",padx=(0,8))
-        self.copy=button(links,"Копировать ссылку",studio.copy_link)
-        self.copy.pack(fill="x")
-        label(access,textvariable=studio.saved,size=13,color=MUTED,wraplength=310,justify="left").pack(fill="x",pady=10)
-        center=tk.Frame(area,bg=BG)
+        self.qr.pack(side="left",padx=(0,7))
+        self.copy=button(links,"Копировать",studio.copy_link)
+        self.copy.pack(fill="x",expand=True)
+        label(access,textvariable=studio.saved,size=12,color=MUTED,wraplength=290,justify="left").pack(fill="x",pady=(11,0))
+        center=tk.Frame(self.home,bg=BG)
         center.pack(fill="both",expand=True)
         self.canvas=tk.Canvas(center,bg=BG,highlightthickness=0,width=50,height=60)
-        self.canvas.pack(fill="both",expand=True)
+        self.canvas.pack(fill="both",expand=True,pady=(0,8))
         title=tk.Frame(center,bg=BG)
-        title.pack(fill="x",pady=(8,0))
+        title.pack(fill="x")
         self.heart=button(title,"♡",self.like)
-        self.heart.pack(side="right")
-        self.song=label(title,"Эфир остановлен",22,FG,True)
+        self.heart.pack(side="right",padx=(8,0))
+        self.song=label(title,"Эфир остановлен",25,FG,True)
         self.song.pack(fill="x")
-        self.artist=label(center,"Выбери станцию",16,RED)
-        self.artist.pack(fill="x")
-        self.graph=tk.Canvas(center,bg=BG,height=32,highlightthickness=0,width=20)
-        self.graph.pack(fill="x",pady=6)
+        self.artist=label(center,"Выбери станцию",16,MUTED)
+        self.artist.pack(fill="x",pady=(3,0))
+        self.graph=tk.Canvas(center,bg=BG,height=35,highlightthickness=0,width=20)
+        self.graph.pack(fill="x",pady=(13,9))
         act=tk.Frame(center,bg=BG)
         act.pack(fill="x")
         self.next=button(act,"▶▶   Следующий",self.skip)
         self.next.pack(side="right",padx=(10,0))
-        self.play=button(act,"Начать эфир",self.toggle,True)
+        self.play=button(act,"▶   Начать эфир",self.toggle,True)
         self.play.pack(fill="x")
-        self.future=label(center,"Далее в эфире",14,MUTED)
-        self.future.pack(fill="x",pady=(16,2))
+        upcoming=tk.Frame(center,bg=PANEL,padx=14,pady=12,highlightbackground=BORDER,highlightthickness=1)
+        upcoming.pack(fill="x",pady=(18,2))
+        label(upcoming,"♫",21,RED,True).pack(side="left",padx=(0,12))
+        meta=tk.Frame(upcoming,bg=PANEL)
+        meta.pack(side="left",fill="x",expand=True)
+        label(meta,"ДАЛЕЕ В ЭФИРЕ",11,MUTED,True).pack(fill="x")
+        self.future=label(meta,"—",15,FG,True)
+        self.future.pack(fill="x",pady=(3,0))
         self.names=None
         self.popup=None
+        self.section="Эфир"
+        self.root.bind("<Escape>",lambda event:self.view("Эфир")
+                       if self.section!="Эфир" and event.widget.winfo_toplevel()==root else None)
         root.after(100,self.tick)
 
     def settings(self):
         w=self.s.settings_window
         w.deiconify()
+        dark_caption(w)
         w.lift()
 
     def toggle(self):
@@ -232,17 +335,24 @@ class Dashboard:
     def view(self,title):
         if self.popup and self.popup.winfo_exists():
             self.popup.destroy()
+        self.popup=None
+        self.section=title
+        for name,nav in self.nav.items():
+            nav.configure(style="Selected.TButton" if name==title else "Navigation.TButton")
         if title=="Эфир":
+            self.home.pack(fill="both",expand=True)
             return
+        self.home.pack_forget()
         s=self.s
         station=title=="Станции"
         library=title=="Медиатека"
-        w=self.popup=tk.Toplevel(self.root,bg=PANEL,padx=20,pady=18)
-        w.title("ArtistRadio   /   "+title)
-        w.geometry("740x520")
-        w.transient(self.root)
-        w.bind("<Escape>",lambda e:w.destroy())
-        label(w,title,23,FG,True).pack(fill="x")
+        w=self.popup=tk.Frame(self.content,bg=PANEL,padx=20,pady=18,
+                              highlightbackground=BORDER,highlightthickness=1)
+        w.pack(fill="both",expand=True)
+        heading=tk.Frame(w,bg=PANEL)
+        heading.pack(fill="x")
+        label(heading,title,26,FG,True).pack(side="left")
+        button(heading,"Вернуться в эфир",lambda:self.view("Эфир")).pack(side="right")
         query=tk.StringVar()
         search=ttk.Entry(w,textvariable=query)
         search.pack(fill="x",pady=12)
@@ -264,10 +374,21 @@ class Dashboard:
         actions.pack(side="bottom",fill="x",pady=8)
         bar=ttk.Scrollbar(w)
         bar.pack(side="right",fill="y")
-        box=tk.Listbox(w,bg=BG,fg=FG,selectbackground="#853944",font=(FONT,-16),
-                       highlightthickness=0,bd=0,exportselection=False,yscrollcommand=bar.set)
+        box=ttk.Treeview(w,columns=("name","details"),show="headings",style="Studio.Treeview",
+                         selectmode="browse",yscrollcommand=bar.set)
+        box.heading("name",text="Название",anchor="w")
+        box.heading("details",text="Папка / сведения" if library else "Сведения",anchor="w")
+        box.column("name",width=340,minwidth=150,stretch=True)
+        box.column("details",width=250,minwidth=100,stretch=True)
         box.pack(fill="both",expand=True)
         bar.configure(command=box.yview)
+        def selected():
+            chosen=box.selection()
+            return int(chosen[0]) if chosen else None
+        def add_row(row,name,details):
+            row_id=len(rows)
+            rows.append(row)
+            box.insert("","end",iid=str(row_id),values=(name,details))
         rows=[]
         player=version=None
 
@@ -275,7 +396,7 @@ class Dashboard:
             nonlocal player,version,folder_index,folder_source,offset
             player=p=s.mobile
             rows.clear()
-            box.delete(0,"end")
+            box.delete(*box.get_children())
             if station:
                 data=({"title":a,"artist":str(len(s.artists[a]))+" тр.","id":a}
                       for a in sorted(s.artists,key=str.casefold))
@@ -296,11 +417,9 @@ class Dashboard:
                 following.configure(state="normal" if offset+500<total else "disabled")
                 data=data[offset:offset+500]
                 for row in data:
-                    rows.append(row)
-                    name="  📁  "+row["name"] if row["kind"]=="folder" else "  ♫  "+row["filename"]
-                    if term and row.get("location"):
-                        name+="   ·   "+row["location"]
-                    box.insert("end",name)
+                    name="📁  "+row["name"] if row["kind"]=="folder" else "♫  "+row["filename"]
+                    details="Папка" if row["kind"]=="folder" else (row.get("location","") if term else row.get("artist",""))
+                    add_row(row,name,details)
                 note.configure(text=msg or (f"Элементов: {total}  ·  {offset+1}–{offset+len(rows)}" if total else "Нет музыкальных файлов"))
                 return
             elif not p:
@@ -315,16 +434,12 @@ class Dashboard:
             else:
                 data=(info(p.tracks[i]) for i in list(p.favorites) if i in p.tracks)
             term=query.get().casefold().strip()
-            names=[]
             for row in data:
-                name="   ·   ".join(str(x) for x in (row["title"],row["artist"],row.get("album"),row.get("year")) if x)
-                if term in name.casefold():
-                    rows.append(row)
-                    names.append("  "+name)
+                details=" · ".join(str(x) for x in (row["artist"],row.get("album"),row.get("year")) if x)
+                if term in (row["title"]+" "+details).casefold():
+                    add_row(row,row["title"],details)
                     if len(rows)>=500:
                         break
-            if names:
-                box.insert("end",*names)
             note.configure(text=msg or ("Первые 500 результатов. Уточни поиск." if len(rows)==500
                                         else f"Найдено   {len(rows)}"))
 
@@ -333,10 +448,11 @@ class Dashboard:
             if player is not p:
                 refresh(msg="Состояние эфира изменилось. Выбери заново.")
                 return
-            if not box.curselection():
+            index=selected()
+            if index is None:
                 note.configure(text="Выбери строку в списке")
                 return
-            row=rows[box.curselection()[0]]
+            row=rows[index]
             uid=row["id"]
             if library and row["kind"]=="folder":
                 if action=="now":
@@ -348,7 +464,7 @@ class Dashboard:
             code=409
             if station and not s.busy and uid in s.artists:
                 self.values[1].set(uid)
-                w.destroy()
+                self.view("Эфир")
                 return
             if not p:
                 note.configure(text="Для управления запусти эфир с веб-плеером")
@@ -374,7 +490,7 @@ class Dashboard:
             else:
                 code=p.request_track(uid,action=="now")
             if code==202 and action=="now":
-                w.destroy()
+                self.view("Эфир")
                 return
             refresh(msg={200:"Готово",202:"Добавлено в очередь",204:"Уже в эфире" if station else "Уже в очереди",
                          409:"Эфир занят. Повтори после перехода.",429:"Очередь заполнена",
@@ -404,7 +520,8 @@ class Dashboard:
         button(actions,"Обновить",refresh).pack(side="right")
         if library:
             def open_selected(_event):
-                if box.curselection() and rows[box.curselection()[0]]["kind"]=="folder":
+                index=selected()
+                if index is not None and rows[index]["kind"]=="folder":
                     perform("now")
             box.bind("<Double-Button-1>",open_selected)
             box.bind("<Return>",open_selected)
@@ -432,13 +549,13 @@ class Dashboard:
             return
         self.last_image=wanted
         c.delete("all")
-        c.create_text(width//2,height//2,text="▥  ArtistRadio",font=(FONT,-26,"bold"),fill=RED)
+        c.create_text(width//2,height//2,text="♫",font=(FONT,-60),fill=BORDER)
         if t:
             self.loading=wanted
             player=SimpleNamespace(root=self.s.root,tracks={key(t):t})
             def render():
                 try:
-                    img=artwork(player,t,min(width,height)-24,width,height)
+                    img=artwork(player,t,min(width,height)-28,width,height)
                 except Exception:
                     img=None
                 self.ready=(wanted,img)
@@ -448,11 +565,14 @@ class Dashboard:
         g=self.graph
         w=g.winfo_width()
         g.delete("all")
-        g.create_line(0,6,w,6,width=4,fill=WELL)
+        left,right=5,max(5,w-5)
+        g.create_line(left,8,right,8,width=5,fill=WELL,capstyle="round")
         if duration:
-            g.create_line(0,6,w*min(1,pos/duration),6,width=4,fill=RED)
+            end=left+(right-left)*max(0,min(1,pos/duration))
+            g.create_line(left,8,end,8,width=5,fill=RED,capstyle="round")
+            g.create_oval(end-4,4,end+4,12,fill=RED,outline="")
         for x,anchor,value in [(0,"w",clock(pos)),(w,"e","−"+clock(duration-pos))]:
-            g.create_text(x,21,anchor=anchor,text=value,font=(FONT,-13),fill=MUTED)
+            g.create_text(x,26,anchor=anchor,text=value,font=(FONT,-13),fill=MUTED)
 
     def tick(self):
         s=self.s
@@ -465,24 +585,30 @@ class Dashboard:
         t=m.track
         snap=p.snapshot() if p else {}
         live=m.started is not None
-        for i,widget in enumerate(self.inputs):
-            widget.configure(state="disabled" if s.busy else "readonly" if i<2 else "normal")
-        self.play.configure(text=("Стоп" if s.next.instate(["!disabled"]) else "Отменить") if s.busy
-                            else "Начать эфир" if tracks else "Настроить")
+        if getattr(self,"busy_state",None)!=s.busy:
+            self.busy_state=s.busy
+            for i,widget in enumerate(self.inputs):
+                widget.state(["disabled"] if s.busy else ["!disabled"])
+                if i<2 and not s.busy:
+                    widget.state(["readonly"])
+        self.play.configure(text=("■   Остановить эфир" if s.next.instate(["!disabled"]) else "Отменить") if s.busy
+                            else "▶   Начать эфир" if tracks else "Настроить")
         for b,enabled in [(self.scan,not s.busy),(self.next,live and not snap.get("fade")),
                           (self.heart,p and t),(self.copy,s.selected_url()),(self.qr,s.selected_url())]:
             b.configure(state="normal" if enabled else "disabled")
         liked=p and t and key(t) in p.favorites
-        self.heart.configure(text="♥" if liked else "♡",fg=RED if liked else FG)
+        self.heart.configure(text="♥" if liked else "♡",style="Favorite.TButton" if liked else "Action.TButton")
         self.station.configure(text=station_title(s.artists,name)+" Radio" if name else "ArtistRadio")
         self.live.configure(text="●  В ЭФИРЕ" if live else "●  ОЖИДАНИЕ",fg=RED if live else MUTED)
         self.connected.configure(text="●  Icecast" if live else "○  Icecast",fg=GREEN if live else MUTED)
         self.message.configure(text=s.status.get()[:85])
-        self.elapsed.configure(text=clock(time.monotonic()-m.started if live else 0))
+        self.elapsed.configure(text="В эфире  "+clock(time.monotonic()-m.started) if live else "0:00")
+        self.footer_live.configure(text="●  В эфире" if live else "○  Эфир остановлен",fg=GREEN if live else MUTED)
         self.song.configure(text=(t.title or t.path.stem) if t else "Эфир остановлен")
         self.artist.configure(text=t.artist if t else station_title(s.artists,name) or "Выбери станцию")
         queue=snap.get("queue") or ([info(m.upcoming)] if m.upcoming else [])
-        self.future.configure(text="Далее   •   "+(" — ".join([queue[0]["artist"],queue[0]["title"]]) if queue else "—"))
-        self.paint(t or (tracks[0] if tracks else None))
-        self.draw(snap.get("position",m.frames/RATE),(t.duration or 0) if t else 0)
+        self.future.configure(text=" — ".join([queue[0]["artist"],queue[0]["title"]]) if queue else "—")
+        if self.section=="Эфир":
+            self.paint(t or (tracks[0] if tracks else None))
+            self.draw(snap.get("position",m.frames/RATE),(t.duration or 0) if t else 0)
         self.root.after(100,self.tick)
