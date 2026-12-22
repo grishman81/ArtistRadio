@@ -60,6 +60,17 @@ class MetadataReader:
 
             return ""
 
+        def number(*names):
+            # MP4 stores pairs, ID3 and Vorbis commonly use "3/12".
+            raw = get_tag(*names).strip().lstrip("(")
+            try:
+                return max(0, int(raw.split("/")[0].split(",")[0]))
+            except ValueError:
+                return 0
+
+        track.track = number("TRCK", "TRACKNUMBER", "trkn")
+        track.disc = number("TPOS", "DISCNUMBER", "disk") or 1
+
         #
         # Artist from folder structure
         #
