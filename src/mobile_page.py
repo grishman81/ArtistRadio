@@ -26,7 +26,7 @@ h2{font-size:clamp(22px,6vw,29px);letter-spacing:-.7px}
 p{margin-top:4px;color:#eddee7}
 .clip,h1,h2,p,b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 #bar{height:4px;background:#ffffff42;border-radius:4px;overflow:hidden;margin:16px 0 6px}
-#fill{height:100%;background:var(--accent);transition:width 1s linear}
+#fill{height:100%;background:var(--accent);transition:width .25s linear}
 small{font-size:13px;color:#dbced7}
 #play{background:white;color:#100b12;border-radius:50%;width:66px;height:66px}
 #play svg,#next svg{width:31px;height:31px}
@@ -153,10 +153,10 @@ document.querySelectorAll('i').forEach(e=>e.outerHTML=icon(e.dataset.i))
 for(const k in paths)if($(k))$(k).insertAdjacentHTML('afterbegin',icon(k))
 const token=location.hash.slice(1)||sessionStorage.arKey||localStorage.arSavedKey
 if(token){sessionStorage.arKey=token;history.replaceState(null,'','/')}
-let data={},favorites={},favVersion='',favBusy=false,timer,stream,loading=false
+let data={},favorites={},favVersion='',favBusy=false,timer,stream,activePoll=null,anchor=null
 function note(t){$('msg').textContent=t;clearTimeout(timer);timer=setTimeout(()=>$('msg').textContent='',4500)}
-async function api(url,method='GET'){
- const r=await fetch(url,{method,headers:{Authorization:'Bearer '+token}})
+async function api(url,method='GET',signal){
+ const r=await fetch(url,{method,signal,cache:'no-store',headers:{Authorization:'Bearer '+token}})
  if(r.status===403){
   if(localStorage.arSavedKey===token)localStorage.removeItem('arSavedKey')
   if(sessionStorage.arKey===token)sessionStorage.removeItem('arKey')
@@ -210,8 +210,12 @@ function render(d){
  $('artist').textContent=t.artist||''
  $('heart').disabled=!t.id
  $('heart').classList.toggle('active',!!favorites[t.id])
- $('elapsed').textContent=clock(p);$('left').textContent=n?'−'+clock(Math.max(0,n-p)):''
- $('fill').style.width=(n?Math.min(100,p/n*100):0)+'%'
+ const now=performance.now()
+ const previous=anchor&&anchor.id===t.id&&p>=anchor.raw&&now-anchor.at<10000
+ const estimate=previous?anchor.start+(now-anchor.at)/1000:p
+ anchor={at:now,id:t.id,raw:p,start:d.live&&Math.abs(estimate-p)<1.5?Math.max(p,estimate):p,
+         duration:n,live:d.live}
+ drawClock()
  $('fade').textContent=d.fade?'Crossfade':''
  $('upTitle').textContent=u.title||'Очередь пуста'
  $('play').disabled=false;$('next').disabled=!d.live||d.fade||!!d.pending
@@ -226,12 +230,42 @@ function render(d){
  navigator.mediaSession.metadata=new MediaMetadata({title:t.title||'ArtistRadio',artist:t.artist||'',album:t.album||''})
  data=d
 }
+function drawClock(){
+ if(!anchor||document.hidden)return
+ const age=(performance.now()-anchor.at)/1000
+ const n=anchor.duration
+ const p=Math.min(n||Infinity,anchor.start+(anchor.live?Math.min(age,10):0))
+ $('elapsed').textContent=clock(p)
+ $('left').textContent=n?'−'+clock(Math.max(0,n-Math.floor(p))):''
+ $('fill').style.width=(n?Math.min(100,p/n*100):0)+'%'
+ if(age>=10&&anchor.live){
+  $('live').textContent='НЕТ ДАННЫХ ЭФИРА'
+  $('next').disabled=true
+ }
+}
 async function poll(){
- if(loading||document.hidden)return
- loading=true
- try{render(await (await api('/status')).json())}
- catch(e){$('live').textContent='НЕТ СВЯЗИ';$('next').disabled=true;if(!data.error)note(e.message);data.error=true}
- finally{loading=false}
+ if(activePoll||document.hidden)return
+ const request=new AbortController()
+ activePoll=request
+ const timeout=setTimeout(()=>request.abort(),4500)
+ try{
+  const fresh=await (await api('/status','GET',request.signal)).json()
+  if(activePoll===request&&!request.signal.aborted)render(fresh)
+ }catch(e){
+  if(activePoll!==request)return
+  $('live').textContent='СИНХРОНИЗАЦИЯ'
+  $('next').disabled=true
+  if(!data.error&&!request.signal.aborted)note(e.message)
+  data.error=true
+ }finally{
+  clearTimeout(timeout)
+  if(activePoll===request)activePoll=null
+ }
+}
+function reconnect(){
+ if(activePoll)activePoll.abort()
+ activePoll=null
+ if(!document.hidden)poll()
 }
 function playing(on){$('play').innerHTML=icon(on?'pause':'play');$('play').ariaLabel=on?'Пауза на телефоне':'Слушать'}
 audio.onplaying=()=>playing(true);audio.onpause=()=>playing(false)
@@ -588,6 +622,9 @@ function openCatalog(focusSearch){
 $('library').onclick=()=>openCatalog(false)
 $('search').onclick=()=>openCatalog(true)
 $('heart').disabled=true
-poll();setInterval(poll,900);document.addEventListener('visibilitychange',poll)
+poll();setInterval(poll,900);setInterval(drawClock,250)
+document.addEventListener('visibilitychange',reconnect)
+window.addEventListener('online',reconnect)
+window.addEventListener('pageshow',e=>{if(e.persisted)reconnect()})
 </script></html>
 '''
