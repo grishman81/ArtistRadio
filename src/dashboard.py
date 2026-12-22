@@ -1,4 +1,4 @@
-"""Desktop console. Tk owns the UI, the encoder publishes immutable PCM snapshots."""
+"""Desktop console. Tk owns the UI, the encoder publishes frame counts."""
 from io import BytesIO
 from types import SimpleNamespace
 import threading
@@ -6,7 +6,6 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 
 from src.mobile import cover, info, key
@@ -22,26 +21,12 @@ def clock(seconds):
     return f"{m}:{s:02}" if m < 60 else f"{m//60}:{m%60:02}:{s:02}"
 
 
-def spectrum(block, count=54):
-    if block is None or len(block)<64:
-        return np.zeros(count)
-    data = block.astype(float)
-    window = np.hanning(len(data))
-    values = np.abs(np.fft.rfft(data*window[:,None], axis=0)).max(axis=1)
-    edges = np.geomspace(35,18000,count+1)
-    bands = np.searchsorted(edges,np.fft.rfftfreq(len(data),1/RATE))-1
-    levels = np.zeros(count)
-    valid = (bands>=0)&(bands<count)
-    np.maximum.at(levels,bands[valid],values[valid])
-    return np.clip(1+20*np.log10(1e-8+levels/(8192*len(data)))/65,0,1)
-
-
 class Monitor:
     def __init__(self):
         self.reset()
 
     def reset(self):
-        self.started = self.track = self.upcoming = self.block = None
+        self.started = self.track = self.upcoming = None
         self.frames = 0
 
     def begin(self,track,upcoming):
@@ -50,7 +35,6 @@ class Monitor:
     def accept(self,block):
         if self.started is None:
             self.started = time.monotonic()
-        self.block = block
         self.frames += len(block)
 
 
@@ -118,7 +102,6 @@ class Dashboard:
         root=self.root=studio.window
         root.geometry(f"{min(1380,root.winfo_screenwidth()-40)}x{min(870,root.winfo_screenheight()-90)}")
         root.minsize(1000,620)
-        self.levels=np.zeros(54)
         self.last_image=self.ready=self.loading=self.photo=None
         self.values=[bind_field(f) for f in studio.fields]
         self.role=bind_field(studio.access)
@@ -206,7 +189,7 @@ class Dashboard:
         self.song.pack(fill="x")
         self.artist=label(center,"Выбери исполнителя",16,RED)
         self.artist.pack(fill="x")
-        self.graph=tk.Canvas(center,bg=BG,height=85,highlightthickness=0,width=20)
+        self.graph=tk.Canvas(center,bg=BG,height=32,highlightthickness=0,width=20)
         self.graph.pack(fill="x",pady=6)
         act=tk.Frame(center,bg=BG)
         act.pack(fill="x")
@@ -395,7 +378,7 @@ class Dashboard:
                 self.ready=(wanted,img)
             threading.Thread(target=render,daemon=True).start()
 
-    def draw(self,m,pos,duration):
+    def draw(self,pos,duration):
         g=self.graph
         w=g.winfo_width()
         g.delete("all")
@@ -404,11 +387,6 @@ class Dashboard:
             g.create_line(0,6,w*min(1,pos/duration),6,width=4,fill=RED)
         for x,anchor,value in [(0,"w",clock(pos)),(w,"e","−"+clock(duration-pos))]:
             g.create_text(x,21,anchor=anchor,text=value,font=(FONT,-13),fill=MUTED)
-        self.levels=np.maximum(self.levels*.74,spectrum(m.block))
-        step=w/len(self.levels)
-        for i,v in enumerate(self.levels):
-            x=(i+.5)*step
-            g.create_line(x,81,x,80-44*v,width=max(1,int(step*.62)),fill=RED if v>.02 else WELL)
 
     def tick(self):
         s=self.s
@@ -440,5 +418,5 @@ class Dashboard:
         queue=snap.get("queue") or ([info(m.upcoming)] if m.upcoming else [])
         self.future.configure(text="Далее   •   "+(" — ".join([queue[0]["artist"],queue[0]["title"]]) if queue else "—"))
         self.paint(t or (tracks[0] if tracks else None))
-        self.draw(m,snap.get("position",m.frames/RATE),(t.duration or 0) if t else 0)
+        self.draw(snap.get("position",m.frames/RATE),(t.duration or 0) if t else 0)
         self.root.after(100,self.tick)
