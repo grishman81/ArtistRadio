@@ -120,6 +120,10 @@ input{width:100%;padding:12px;border:0;border-radius:10px;font:inherit;margin:10
 .trail{flex-wrap:wrap}
 .trail b{max-width:100%}
 .albumAdd{width:100%;border-radius:12px;background:#ff776817;margin:4px 0 12px}
+body:not([data-role="admin"]) :is(#heart,#next,#queue,#up,#past,#stations,.albumAdd,.songActions button.playNow),
+body:not([data-role]) :is(#library,#search,#more),body[data-role="guest"] :is(#library,#search){display:none}
+body:not([data-role="admin"]) main>section{justify-content:center;gap:25px}
+body:not([data-role="admin"]) #output{position:absolute;transform:translateX(-85px)}
 </style>
 <div id="glow"></div>
 <main>
@@ -151,13 +155,19 @@ const paths={
 function icon(k){return '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+paths[k]+'" style="'+(['play','pause','next'].includes(k)?'fill:currentColor':k==='more'?'stroke-width:4':'')+'"/></svg>'}
 document.querySelectorAll('i').forEach(e=>e.outerHTML=icon(e.dataset.i))
 for(const k in paths)if($(k))$(k).insertAdjacentHTML('afterbegin',icon(k))
+window.addEventListener('hashchange',()=>{if(location.hash)location.reload()})
+const localAddress=/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(location.hostname)&&/^[\d.]+$|^localhost$/.test(location.hostname)
+if(location.protocol!=='https:'&&!localAddress){
+ $('live').textContent='ОТКРОЙ ССЫЛКУ HTTPS'
+ throw Error('HTTPS required')
+}
 const token=location.hash.slice(1)||sessionStorage.arKey||localStorage.arSavedKey
 if(token){sessionStorage.arKey=token;history.replaceState(null,'','/')}
 let data={},favorites={},favVersion='',favBusy=false,timer,stream,activePoll=null,anchor=null
 function note(t){$('msg').textContent=t;clearTimeout(timer);timer=setTimeout(()=>$('msg').textContent='',4500)}
 async function api(url,method='GET',signal){
- const r=await fetch(url,{method,signal,cache:'no-store',headers:{Authorization:'Bearer '+token}})
- if(r.status===403){
+ const r=await fetch(url,{method,signal,cache:'no-store',redirect:'error',headers:{'X-ArtistRadio':token||''}})
+ if(r.status===403&&url==='/status'){
   if(localStorage.arSavedKey===token)localStorage.removeItem('arSavedKey')
   if(sessionStorage.arKey===token)sessionStorage.removeItem('arKey')
  }
@@ -203,7 +213,9 @@ function render(d){
  if(d.favorites_version&&favVersion!==d.favorites_version)refreshFavorites()
  if(d.save_error&&!data.save_error)note('Не удалось сохранить очередь на диск')
  const t=d.current||{},u=d.queue[0]||{},p=Math.max(0,d.position||0),n=t.duration||0
- stream='http://'+location.hostname+d.stream
+ document.body.dataset.role=d.role
+ stream='/listen'
+ $('more').ariaLabel=d.role==='admin'?'Избранное':'Доступ'
  $('station').textContent=d.station||'ArtistRadio'
  $('live').textContent=d.live?'В ЭФИРЕ':(d.current?'НЕТ ОБНОВЛЕНИЙ':'ПОДКЛЮЧЕНИЕ')
  $('song').textContent=t.title||'Прямой эфир'
@@ -380,7 +392,10 @@ $('past').onclick=async()=>{
  catch(e){$('list').textContent=e.message}
 }
 $('more').onclick=()=>{
- show('Избранное')
+ const admin=data.role==='admin'
+ show(admin?'Избранное':'Доступ')
+ $('list').append(make('p','',admin?'Администратор':data.role==='friend'?'Друг · можно заказывать песни':'Гость · прослушивание'))
+ if(admin){
  const rows=make('div','');rows.id='favoriteRows';$('list').append(rows)
  items(Object.values(favorites),rows);refreshFavorites()
  const legacy=Object.keys(JSON.parse(localStorage.arFav||'{}')).filter(k=>/^[a-f0-9]{24}$/.test(k))
@@ -401,6 +416,7 @@ $('more').onclick=()=>{
    }catch(e){migrate.textContent=e.message}
   }
   $('list').prepend(migrate)
+ }
  }
  if(!data.live||!token)return
  const save=document.createElement('button')
@@ -536,7 +552,7 @@ function openCatalog(focusSearch){
   const pic=picture(t,'thumb')
   const label=[t.artist,t.album,t.year,t.disc>1?'Диск '+t.disc:''].filter(Boolean).join(' · ')
   details.append(make('b','',(t.number?t.number+'. ':'')+t.title),make('small','',label))
-  const play=make('button','','В эфир сейчас'),add=make('button','enqueue','＋ В очередь')
+  const play=make('button','playNow','В эфир сейчас'),add=make('button','enqueue','＋ В очередь')
   play.onclick=async()=>{
    if(!confirm('Включить «'+t.title+'» для всех слушателей сейчас?'))return
    play.disabled=true
@@ -556,7 +572,8 @@ function openCatalog(focusSearch){
    }catch(e){status.textContent=e.message}
    finally{add.disabled=false}
   }
-  actions.append(play,add)
+  if(data.role==='admin')actions.append(play)
+  actions.append(add)
   line.append(pic,details,make('time','',t.duration?clock(t.duration):'—'),actions)
   box.append(line);jobs.push({pic,id:t.album_id,route:'/album-art'})
  }
@@ -578,7 +595,7 @@ function openCatalog(focusSearch){
   catch(e){if(rev===revision)status.textContent=e.message;return}
   if(rev!==revision||!finder.isConnected||run!==pageRun||!panel.open)return
   const {kind,total,rows}=result,jobs=[]
-  if(!term&&view.path.startsWith('album=')){
+  if(data.role==='admin'&&!term&&view.path.startsWith('album=')){
    const all=make('button','albumAdd','＋ Весь альбом в очередь')
    all.onclick=async()=>{
     all.disabled=true
