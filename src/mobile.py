@@ -22,13 +22,13 @@ def info(track):
 
 
 class Mobile:
-    def __init__(self, host, root, artists, artist, port, mount, skip, web_port=8788):
+    def __init__(self, host, root, artists, artist, port, mount, skip, web_port=8788, *, token=None):
         address = ipaddress.IPv4Address(host)
         if not address.is_private or address.is_unspecified or address.is_multicast:
             raise ValueError("Укажи локальный IPv4 компьютера")
         self.root, self.skip = root, skip
         self.lock = threading.Lock()
-        self.token = secrets.token_urlsafe(18)
+        self.token = token or secrets.token_urlsafe(18)
         self.tracks = {key(t): t for group in artists.values() for t in group}
         self.history = deque(maxlen=40)
         self.updated = None
