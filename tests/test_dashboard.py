@@ -4,14 +4,16 @@ import tempfile
 import threading
 import unittest
 import wave
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
 from PIL import Image
 
-from src.dashboard import Dashboard, Monitor, artwork, clock, configure_changed, key
+from src.dashboard import (ALL_CATEGORIES, Dashboard, Monitor, artwork, clock,
+                           configure_changed, filter_stations, key, station_rows)
+from src.mobile import group_stations
 from src.library.models import Track
 from src.streaming.direct import RATE, program
 
@@ -67,6 +69,97 @@ class DashboardTests(unittest.TestCase):
             dashboard.root.state.return_value="iconic"
             dashboard.tick()
         self.assertEqual(dashboard.root.after.call_count,2)
+
+    def test_station_categories_follow_disk_folders(self):
+        root=PureWindowsPath(r"D:\Share\Music")
+        tracks=[Track(path=root/file,artist="Unrelated tag") for file in (
+            "Зарубежные/Hits/01.mp3","Зарубежные/Hits/02.mp3",
+            "Русские/Hits/01.mp3","DJ/2005 Ibiza/01.mp3","DJ/Loose.mp3","Root.mp3")]
+        groups=group_stations(root,tracks)
+        rows=station_rows(groups,root)
+        self.assertEqual(len(rows),5)
+        self.assertEqual({row["category"] for row in rows},{"","Зарубежные","Русские","DJ"})
+        hits=filter_stations(rows,query="  HITS ")
+        self.assertEqual({row["id"] for row in hits},{"Зарубежные / Hits","Русские / Hits"})
+        self.assertEqual(filter_stations(rows,"Зарубежные","hits"),
+                         [dict(id="Зарубежные / Hits",name="Hits",category="Зарубежные",count=2)])
+        self.assertEqual(filter_stations(rows,"Зарубежные","ibiza"),[])
+        self.assertEqual(len(filter_stations(rows,query="русские")),1)
+        self.assertEqual(filter_stations(rows,"DJ","")[0]["name"],"2005 Ibiza")
+        self.assertEqual({row["category"] for row in station_rows(group_stations(root,tracks,"1"),root)},{""})
+
+    @unittest.skipUnless(os.name=="nt" or os.environ.get("DISPLAY"),"requires desktop display")
+    def test_station_category_dropdown(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from src.studio import Studio
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,LOCALAPPDATA=tmp):
+            root=tk.Tk()
+            try:
+                s=Studio(root)
+                music=(Path(tmp)/"Music").resolve()
+                music.mkdir()
+                s.root=music
+                a=Track(path=music/"Foreign"/"Hits"/"a.mp3",artist="A")
+                b=Track(path=music/"Russian"/"Hits"/"b.mp3",artist="B")
+                s.tag_groups={"A":[a],"B":[b]}
+                s.regroup_stations("")
+                d=s.dashboard
+                root.update_idletasks()
+                d.view("Станции")
+
+                def widgets():
+                    children=d.popup.winfo_children()
+                    combo=next(child for frame in children for child in frame.winfo_children()
+                               if isinstance(child,ttk.Combobox))
+                    tree=next(child for child in children if isinstance(child,ttk.Treeview))
+                    search=next(child for child in children if isinstance(child,ttk.Entry))
+                    choose=next(child for frame in children for child in frame.winfo_children()
+                                if isinstance(child,ttk.Button) and child.cget("text")=="Выбрать")
+                    return combo,tree,search,choose
+
+                combo,tree,search,choose=widgets()
+                self.assertEqual(tuple(combo.cget("values")),(ALL_CATEGORIES,"Foreign","Russian"))
+                self.assertEqual(len(tree.get_children()),2)
+                combo.current(2)
+                combo.event_generate("<<ComboboxSelected>>")
+                self.assertEqual(len(tree.get_children()),1)
+                self.assertEqual(tree.item("0")["values"],["Hits","Russian",1])
+                search.insert(0,"missing")
+                self.assertEqual(len(tree.get_children()),0)
+                search.delete(0,"end")
+                search.insert(0,"HITS")
+                self.assertEqual(len(tree.get_children()),1)
+                tree.selection_set("0")
+                choose.invoke()
+                self.assertEqual(s.fields[1].get(),"Russian / Hits")
+                self.assertEqual(d.section,"Эфир")
+                d.view("Станции")
+                combo,tree,search,choose=widgets()
+                self.assertEqual(combo.get(),"Russian")
+                self.assertEqual(len(tree.get_children()),1)
+                combo.current(0)
+                combo.event_generate("<<ComboboxSelected>>")
+                self.assertEqual(len(tree.get_children()),2)
+
+                # Switching while live must preserve the complete station ID,
+                # not select the other folder with the same displayed name.
+                s.busy=True
+                s.mobile=SimpleNamespace(stations={"one":"Foreign / Hits","two":"Russian / Hits"},
+                    active="one",lock=threading.Lock(),live=lambda:True,state={"fade":False},
+                    skip=threading.Event(),pending=None,immediate=None,inflight=None,switch_error=None)
+                d.view("Станции")
+                combo,tree,search,choose=widgets()
+                combo.current(2)
+                combo.event_generate("<<ComboboxSelected>>")
+                tree.selection_set("0")
+                choose.invoke()
+                self.assertEqual(s.mobile.pending,"two")
+                self.assertTrue(s.mobile.skip.is_set())
+                self.assertEqual(d.section,"Эфир")
+                s.mobile=None
+            finally:
+                root.destroy()
 
     def test_cover(self):
         with tempfile.TemporaryDirectory() as tmp:
