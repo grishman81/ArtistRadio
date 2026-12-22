@@ -85,6 +85,49 @@ class FolderCatalog:
         return [track for track, _ in self.folders[uid]["tracks"]]
 
 
+def station_depth(root, mode="auto"):
+    # The user's Music directory contains broad categories; a selected
+    # category (or a small test library) contains the station folders directly.
+    if mode in ("1", "2"):
+        return int(mode)
+    return 2 if root.name.casefold() == "music" else 1
+
+
+class FolderStations(dict):
+    def __init__(self):
+        super().__init__()
+        self.folders = {}
+
+
+def group_stations(root, tracks, mode="auto"):
+    """Keep each station bound to a real folder and every descendant track."""
+    groups = FolderStations()
+    depth = station_depth(root, mode)
+    seen = set()
+    for track in tracks:
+        try:
+            rel = track.path.relative_to(root)
+        except (ValueError, AttributeError):
+            continue
+        if not rel.parts or ".." in rel.parts or key(track) in seen:
+            continue
+        seen.add(key(track))
+        parts = rel.parts[:-1][:depth]
+        name = " / ".join(parts) if parts else "Музыка в корне /"
+        groups.folders[name] = root.joinpath(*parts)
+        groups.setdefault(name, []).append(track)
+    for group in groups.values():
+        group.sort(key=lambda t: natural_name(t.path.as_posix()))
+    return groups
+
+
+def station_title(groups, name):
+    folder = getattr(groups, "folders", {}).get(name)
+    if folder is None:
+        return name
+    return "Музыка в корне" if name == "Музыка в корне /" else folder.name
+
+
 class Mobile:
     def __init__(self, host, root, artists, artist, port, mount, skip, web_port=8788, *, token=None, database=None, roles=None):
         address = ipaddress.IPv4Address(host)
@@ -103,9 +146,13 @@ class Mobile:
         self.tracks = {key(t): t for group in artists.values() for t in group}
         self.folder_catalog = FolderCatalog(root, self.tracks.values())
         self.artists = artists
-        self.stations = {key(group[0]): name for name, group in
-                         sorted(artists.items(), key=lambda pair: pair[0].casefold()) if group}
-        self.active = key(artists[artist][0]) if artists.get(artist) else None
+        self.station_folders = getattr(artists, "folders", {})
+        self.stations = {
+            (hashlib.sha256(("station:"+str(self.station_folders[name])).encode()).hexdigest()[:24]
+             if name in self.station_folders else key(group[0])): name
+            for name, group in sorted(artists.items(), key=lambda pair: natural_name(pair[0])) if group
+        }
+        self.active = next((uid for uid, name in self.stations.items() if name == artist), None)
         self.database = database
         self.save_error = False
         self.favorites = dict.fromkeys(database.get("favorites") if database else [])
@@ -122,10 +169,10 @@ class Mobile:
             groups = {}
             for track in artists[name]:
                 album = track.album or "Без альбома"
-                groups.setdefault((album, track.year), []).append(track)
-                self.search_index.append((f"{name} {album} {track.title} {track.year or ''}".casefold(), track))
+                groups.setdefault((album, track.year, track.path.parent if self.station_folders else None), []).append(track)
+                self.search_index.append((f"{name} {track.artist} {album} {track.title} {track.year or ''}".casefold(), track))
             releases = []
-            for (album, year), songs in groups.items():
+            for (album, year, _), songs in groups.items():
                 songs.sort(key=lambda t: (t.disc or 1, t.track or 99999, t.path.name.casefold()))
                 album_id = key(songs[0])
                 self.albums[album_id] = songs
@@ -141,7 +188,7 @@ class Mobile:
         self.history = deque(maxlen=40)
         self.updated = None
         self.closed = False
-        self.state = dict(station=artist+" Radio", stream=f":{int(port)}{mount}",
+        self.state = dict(station=station_title(artists, artist)+" Radio", stream=f":{int(port)}{mount}",
                           current=None, queue=[], position=0, fade=False)
         self.server = ThreadingHTTPServer((host, web_port), Handler)
         self.server.player = self
@@ -149,8 +196,14 @@ class Mobile:
         threading.Thread(target=self.server.serve_forever, args=(.1,), daemon=True).start()
 
     def station_list(self):
-        return [dict(id=k, name=name, count=len(self.artists[name]))
-                for k, name in self.stations.items()]
+        rows = []
+        for uid, name in self.stations.items():
+            row = dict(id=uid, name=station_title(self.artists, name), count=len(self.artists[name]))
+            if name in self.station_folders:
+                rel = self.station_folders[name].relative_to(self.root)
+                row["category"] = " / ".join(rel.parts[:-1]) if len(rel.parts)>1 else ""
+            rows.append(row)
+        return rows
 
     def catalog(self, query):
         def arg(k):
@@ -312,7 +365,8 @@ class Mobile:
             for t in group:
                 stamp.append((t.size, t.modified))
             folders = list(dict.fromkeys(t.path.parent for t in group))[:3]
-            for folder in folders + [folders[0].parent]:
+            station_folder = None if album else self.station_folders.get(self.stations[station])
+            for folder in folders + [station_folder or folders[0].parent]:
                 for name in ("artist.jpg","artist.png","cover.jpg","folder.jpg","front.jpg","cover.png","folder.png"):
                     path = folder / name
                     if path.is_file():
@@ -328,10 +382,13 @@ class Mobile:
         root = self.root.resolve()
         folder = group[0].path.resolve().parent
         def sources():
-            for parent in (() if album else (folder.parent, folder)):
-                if parent == root or not parent.is_relative_to(root):
+            station_folder = None if album else self.station_folders.get(self.stations[station])
+            parents = (() if album else (station_folder.resolve(),) if station_folder else (folder.parent, folder))
+            for parent in parents:
+                if not parent.is_relative_to(root) or (parent == root and not station_folder):
                     continue
-                for name in ("artist.jpg", "artist.png"):
+                names = ("artist.jpg", "artist.png", "folder.jpg", "cover.jpg", "folder.png", "cover.png", "front.jpg") if station_folder else ("artist.jpg", "artist.png")
+                for name in names:
                     photo = (parent / name).resolve()
                     if photo.is_relative_to(root) and photo.is_file() and photo.stat().st_size <= 12000000:
                         yield photo.read_bytes()
@@ -377,7 +434,7 @@ class Mobile:
         with self.lock:
             if switched is not None:
                 self.active = switched
-                self.state["station"] = self.stations[switched] + " Radio"
+                self.state["station"] = station_title(self.artists, self.stations[switched]) + " Radio"
                 self.pending = None
             if self.inflight is not None:
                 self.inflight = None
