@@ -45,7 +45,7 @@ class RolesTest(unittest.TestCase):
     def test_access(self):
         self.assertEqual(self.call("/status")[0],403)
         for role in ("guest","friend"):
-            for action in ("play","clear","remove","move","station","next","album","favorite"):
+            for action in ("play","clear","remove","move","station","next","album","enqueue-folder","favorite"):
                 self.assertEqual(self.call("/"+action+"?id="+self.b,role,"POST")[0],403)
             for path in ("/favorites","/history"):
                 self.assertEqual(self.call(path,role)[0],403)
@@ -55,6 +55,8 @@ class RolesTest(unittest.TestCase):
         self.assertEqual(self.call("/cover?id="+self.b,"guest")[0],403)
         self.assertEqual(self.call("/catalog","guest")[0],403)
         self.assertEqual(self.call("/catalog","friend")[0],200)
+        self.assertEqual(self.call("/folders","guest")[0],403)
+        self.assertEqual(self.call("/folders","friend")[0],200)
         self.assertEqual(self.call("/enqueue?id="+self.b,"guest","POST")[0],403)
         self.assertEqual(self.call("/enqueue?id="+self.b,"friend","POST")[0],202)
         self.assertEqual(self.call("/next","admin","POST")[0],202)
