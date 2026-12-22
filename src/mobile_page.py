@@ -44,13 +44,40 @@ input{width:100%;padding:12px;border:0;border-radius:10px;font:inherit;margin:10
 #msg{position:fixed;top:10%;left:50%;transform:translateX(-50%);width:min(90%,420px);text-align:center;background:#251822;padding:14px;border-radius:14px;box-shadow:0 5px 25px #0005}
 #msg:empty{display:none}
 @media(max-height:740px){main{gap:9px}#play{width:54px;height:54px}#bar{margin-top:10px}}
+@media(min-width:900px) and (min-height:540px){
+ main{display:grid;width:min(94vw,1500px);padding:clamp(18px,3vh,44px) 2vw;
+ grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);
+ grid-template-rows:auto 1fr auto auto 1fr auto;
+ grid-template-areas:"head head" "cover station" "cover details" "cover controls" "cover upcoming" "tabs tabs";
+ gap:clamp(16px,3vh,44px) clamp(36px,5vw,100px);align-items:center}
+ header{grid-area:head;font-size:30px}
+ h1{grid-area:station;text-align:left;align-self:end;font-size:clamp(21px,1.9vw,32px)}
+ #live{margin-top:12px;color:#ffb6ab;letter-spacing:3px}
+ #art{grid-area:cover;width:min(100%,70vh);border-radius:24px;
+ box-shadow:0 24px 70px #0006;align-self:center}
+ #details{grid-area:details;min-width:0}
+ #song{font-size:clamp(32px,3vw,56px);white-space:normal;display:-webkit-box;
+ -webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.1;overflow-wrap:anywhere}
+ #artist{font-size:clamp(18px,1.55vw,28px);margin-top:10px}
+ #bar{margin:clamp(18px,3vh,36px) 0 10px;height:6px}
+ small{font-size:15px;font-variant-numeric:tabular-nums}
+ main>section{grid-area:controls;width:100%;max-width:560px;justify-self:center}
+ #play{width:clamp(68px,8vh,92px);height:clamp(68px,8vh,92px)}
+ #up{grid-area:upcoming;align-self:start;border-top:1px solid #fff3;padding-top:18px;min-width:0}
+ .thumb{width:clamp(54px,7vh,80px);height:clamp(54px,7vh,80px)}
+ #upTitle{font-size:clamp(18px,1.4vw,25px)}
+ nav{grid-area:tabs;justify-content:center;gap:4vw;padding-top:14px}
+ nav button{flex:0 1 190px;flex-direction:row;font-size:16px;gap:12px}
+ button:hover:enabled{filter:brightness(1.16);opacity:.84}
+ dialog{width:min(90vw,600px)}
+}
 </style>
 <div id="glow"></div>
 <main>
 <header><span class="row" style="gap:7px"><i data-i="wave"></i>ArtistRadio</span><span class="row"><button id="search" aria-label="Поиск"></button><button id="more" aria-label="Меню"></button></span></header>
 <h1><span id="station">ArtistRadio</span><span id="live">ПОДКЛЮЧЕНИЕ</span></h1>
 <div id="art"><i data-i="wave"></i></div>
-<div><section><div class="clip"><h2 id="song">Прямой эфир</h2><p id="artist"></p></div><button id="heart" aria-label="Избранное"></button></section>
+<div id="details"><section><div class="clip"><h2 id="song">Прямой эфир</h2><p id="artist"></p></div><button id="heart" aria-label="Избранное"></button></section>
 <div id="bar"><div id="fill"></div></div><small class="row"><span id="elapsed">0:00</span><span id="fade"></span><span id="left"></span></small></div>
 <section><button id="output" aria-label="Аудиовыход"></button><button id="past" aria-label="История"></button><button id="play" aria-label="Слушать" disabled></button><button id="next" aria-label="Следующий трек в эфире" disabled></button><button id="queue" aria-label="Очередь"></button></section>
 <button id="up"><span class="thumb"><i data-i="wave"></i></span><span class="clip"><small>Далее в эфире</small><b id="upTitle">Очередь пуста</b></span></button>
