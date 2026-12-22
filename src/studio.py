@@ -8,6 +8,7 @@ from tkinter import filedialog, ttk
 
 from src.library.scanner import LibraryScanner
 from src.streaming.direct import broadcast
+from src.mobile import Mobile
 
 
 def catalog(root, stop, notify):
@@ -81,9 +82,23 @@ class Studio:
         self.url = tk.StringVar()
         ttk.Entry(panel, textvariable=self.url, state="readonly").grid(
             row=10, columnspan=3, sticky="ew", pady=(10, 0))
+        self.mobile = None
+        ttk.Label(panel, text="IP для веб-плеера").grid(row=11, column=0, sticky="w")
+        self.host = ttk.Entry(panel)
+        self.host.insert(0, "127.0.0.1")
+        self.host.grid(row=11, column=1, sticky="ew", padx=10, pady=8)
+        self.link = tk.StringVar()
+        ttk.Entry(panel, textvariable=self.link, state="readonly").grid(
+            row=12, columnspan=3, sticky="ew")
+        ttk.Button(panel, text="Копировать", command=self.copy_link).grid(row=11, column=2)
         self.controls(False)
         window.protocol("WM_DELETE_WINDOW", self.close)
         window.after(100, self.poll)
+
+    def copy_link(self):
+        if self.link.get().startswith("http://"):
+            self.window.clipboard_clear()
+            self.window.clipboard_append(self.link.get())
 
     def choose(self):
         path = filedialog.askdirectory()
@@ -94,7 +109,7 @@ class Studio:
 
     def controls(self, busy, live=False):
         self.busy = busy
-        for widget in [self.browse, self.scan, *self.fields]:
+        for widget in [self.host, self.browse, self.scan, *self.fields]:
             widget.state(["disabled" if busy else "!disabled"])
         self.play.state(["disabled" if busy or not self.artists else "!disabled"])
         self.next.state(["!disabled" if live else "disabled"])
@@ -135,11 +150,19 @@ class Studio:
         if not (shutil.which("ffmpeg") or Path("ffmpeg.exe").is_file()):
             self.status.set("Не найден ffmpeg.exe в PATH или в папке программы.")
             return
+        host = self.host.get().strip()
+        if host:
+            try:
+                self.mobile = Mobile(host, self.root, self.artists, artist, port, mount, self.skip)
+                self.link.set(self.mobile.url)
+            except (OSError, ValueError) as exc:
+                self.mobile = None
+                self.link.set(f"Веб-плеер недоступен: {exc}")
         self.url.set(f"http://127.0.0.1:{port}{mount}")
         self.status.set("Подключение к Icecast…")
         self.launch(lambda: broadcast(self.artists[artist], int(port), mount, password,
                                       int(rate), float(fade), self.events.put,
-                                      self.stop, self.skip), True)
+                                      self.stop, self.skip, self.mobile), True)
 
     def poll(self):
         while not self.events.empty():
@@ -151,6 +174,10 @@ class Studio:
                 self.fields[1].set("Jennifer Lopez" if "Jennifer Lopez" in item else names[0])
                 self.status.set(f"Исполнителей: {len(item)} • Треков: {sum(map(len, item.values()))}")
             elif item is None:
+                if self.mobile:
+                    self.mobile.close()
+                    self.mobile = None
+                self.link.set("")
                 self.controls(False)
                 self.url.set("")
             else:
