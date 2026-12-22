@@ -9,6 +9,8 @@ from tkinter import filedialog, messagebox, ttk
 from src.library.scanner import LibraryScanner
 from src.streaming.direct import broadcast
 from src.mobile import Mobile
+from src.studio_access import (forget_password, load_password, qr_matrix,
+                               save_password, secret_file)
 from src.studio_settings import FIELDS, player_token, read_settings, save_settings
 
 
@@ -71,6 +73,12 @@ class Studio:
                 field.set(value)
             field.grid(row=i, column=1, sticky="ew", padx=10, pady=4)
             self.fields.append(field)
+        self.password_menu = ttk.Menubutton(panel, text="Пароль ▾")
+        menu = tk.Menu(self.password_menu, tearoff=False)
+        menu.add_command(label="Запомнить в Windows", command=self.store_password)
+        menu.add_command(label="Забыть пароль", command=self.remove_password)
+        self.password_menu.configure(menu=menu)
+        self.password_menu.grid(row=5, column=2)
         self.browse = ttk.Button(panel, text="Обзор…", command=self.choose)
         self.browse.grid(row=1, column=2)
         self.scan = ttk.Button(panel, text="Сканировать", command=self.index)
@@ -94,22 +102,88 @@ class Studio:
         self.host.grid(row=11, column=1, sticky="ew", padx=10, pady=8)
         self.link = tk.StringVar()
         ttk.Entry(panel, textvariable=self.link, state="readonly").grid(
-            row=12, columnspan=3, sticky="ew")
+            row=12, columnspan=2, sticky="ew")
+        self.qr_window = None
+        self.qr_button = ttk.Button(panel, text="QR-код", command=self.show_qr)
+        self.qr_button.grid(row=12, column=2)
         ttk.Button(panel, text="Копировать", command=self.copy_link).grid(row=11, column=2)
         self.rotate = ttk.Button(panel, text="Сменить ссылку", command=self.rotate_link)
         self.rotate.grid(row=13, column=2, pady=(8, 0))
-        self.saved = tk.StringVar(value="Настройки сохраняются без пароля Icecast")
+        self.saved = tk.StringVar(value="Пароль можно запомнить через меню «Пароль»")
         ttk.Label(panel, textvariable=self.saved, wraplength=355).grid(
             row=13, columnspan=2, sticky="w", pady=(8, 0))
+        try:
+            password = load_password()
+            if password:
+                self.fields[4].insert(0, password)
+                self.saved.set("Пароль загружен из профиля Windows")
+        except Exception:
+            self.saved.set("Не удалось прочитать пароль. Введи его заново.")
         self.controls(False)
         window.protocol("WM_DELETE_WINDOW", self.close)
         window.after(100, self.poll)
+
+    def store_password(self):
+        value = self.fields[4].get()
+        if not value:
+            self.saved.set("Сначала введи пароль source")
+            return
+        try:
+            save_password(value)
+            self.saved.set("Пароль сохранён для этого пользователя Windows")
+        except Exception:
+            self.saved.set("Не удалось сохранить пароль в Windows")
+
+    def remove_password(self):
+        try:
+            forget_password()
+        except OSError:
+            self.saved.set("Не удалось удалить сохранённый пароль")
+            return
+        self.fields[4].delete(0, "end")
+        self.saved.set("Пароль удалён")
+
+    def close_qr(self):
+        if self.qr_window is not None:
+            self.qr_window.destroy()
+            self.qr_window = None
+
+    def show_qr(self):
+        if not self.mobile:
+            return
+        if self.mobile.url.startswith("http://127."):
+            messagebox.showinfo("QR-код", "Укажи IP сервера в домашней сети вместо 127.0.0.1.",
+                                parent=self.window)
+            return
+        try:
+            rows = qr_matrix(self.mobile.url)
+        except Exception:
+            self.saved.set("QR-код недоступен. Используй «Копировать».")
+            return
+        self.close_qr()
+        dialog = self.qr_window = tk.Toplevel(self.window)
+        dialog.title("ArtistRadio • Подключить телефон")
+        dialog.transient(self.window)
+        dialog.protocol("WM_DELETE_WINDOW", self.close_qr)
+        scale = max(4, min(9, (dialog.winfo_screenheight()-180)//(len(rows)+8)))
+        side = (len(rows)+8)*scale
+        canvas = tk.Canvas(dialog, width=side, height=side, bg="white", highlightthickness=0)
+        canvas.pack(padx=16, pady=16)
+        for y, row in enumerate(rows, 4):
+            for x, dark in enumerate(row, 4):
+                if dark:
+                    canvas.create_rectangle(x*scale, y*scale, (x+1)*scale, (y+1)*scale,
+                                            fill="black", outline="")
+        ttk.Label(dialog, text="Сканируй камерой iPhone в домашнем Wi-Fi.\nКод даёт управление эфиром. Не публикуй его.",
+                  justify="center").pack(pady=(0, 12))
+        ttk.Button(dialog, text="Закрыть", command=self.close_qr).pack(pady=(0, 12))
+        dialog.after(60000, self.close_qr)
 
     def remember(self):
         try:
             self.settings = save_settings([field.get() for field in self.fields],
                                           self.host.get(), self.settings.get("artist", ""))
-            self.saved.set("Настройки сохранены без пароля Icecast")
+            self.saved.set("Настройки сохранены" + (" • Пароль в Windows" if secret_file().exists() else ""))
         except OSError as exc:
             self.saved.set(f"Не удалось сохранить настройки: {exc}")
 
@@ -126,9 +200,9 @@ class Studio:
             self.saved.set(f"Не удалось заменить ключ: {exc}")
 
     def copy_link(self):
-        if self.link.get().startswith("http://"):
+        if self.mobile:
             self.window.clipboard_clear()
-            self.window.clipboard_append(self.link.get())
+            self.window.clipboard_append(self.mobile.url)
 
     def choose(self):
         path = filedialog.askdirectory()
@@ -139,6 +213,8 @@ class Studio:
 
     def controls(self, busy, live=False):
         self.busy = busy
+        self.qr_button.state(["!disabled" if live and self.mobile else "disabled"])
+        self.password_menu.state(["disabled" if busy else "!disabled"])
         for widget in [self.rotate, self.host, self.browse, self.scan, *self.fields]:
             widget.state(["disabled" if busy else "!disabled"])
         self.play.state(["disabled" if busy or not self.artists else "!disabled"])
@@ -188,7 +264,7 @@ class Studio:
             try:
                 self.mobile = Mobile(host, self.root, self.artists, artist, port, mount, self.skip,
                                      token=player_token())
-                self.link.set(self.mobile.url)
+                self.link.set(self.mobile.url.partition("#")[0] + "#••••••••")
             except (OSError, ValueError) as exc:
                 self.mobile = None
                 self.link.set(f"Веб-плеер недоступен: {exc}")
@@ -210,6 +286,7 @@ class Studio:
                 self.fields[1].set(preferred if preferred in item else fallback)
                 self.status.set(f"Исполнителей: {len(item)} • Треков: {sum(map(len, item.values()))}")
             elif item is None:
+                self.close_qr()
                 if self.mobile:
                     self.mobile.close()
                     self.mobile = None
