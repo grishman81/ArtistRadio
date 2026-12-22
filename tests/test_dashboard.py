@@ -64,6 +64,8 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(d.values[2].get(),"8000")
                 self.assertEqual(d.role.get(),"Гость")
                 music=Path(tmp)/"Music"
+                music.mkdir()
+                music=music.resolve()
                 s.root=music
                 d.values[0].set(str(music))
                 a=Track(path=music/"Foreign"/"Hits"/"a.mp3",artist="A")
