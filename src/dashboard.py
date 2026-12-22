@@ -8,7 +8,7 @@ from tkinter import ttk, messagebox
 
 from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 
-from src.mobile import FolderCatalog, cover, info, key, station_title
+from src.mobile import FolderCatalog, cover, info, key, natural_name, station_title
 from src.streaming.direct import RATE
 
 BG, PANEL, WELL = "#17131d", "#211c28", "#302937"
@@ -17,6 +17,7 @@ FG, MUTED, RED, GREEN = "#f8f4f8", "#b8aebd", "#ff8277", "#72e0af"
 FONT = "Segoe UI"
 REFRESH_MS = 250
 GEOMETRY_SETTLE_SECONDS = .20
+ALL_CATEGORIES = "Все категории"
 
 
 def rounded_image(root, fill, border=None, radius=10, size=(44,28)):
@@ -139,6 +140,32 @@ def configure_changed(widget, **options):
                if str(widget.cget(name)) != str(value)}
     if changed:
         widget.configure(**changed)
+
+
+def station_rows(groups, root):
+    """Use the web player's folder categories, but without requiring a live stream."""
+    folders=getattr(groups,"folders",{})
+    rows=[]
+    for name in sorted(groups,key=natural_name):
+        if not groups[name]:
+            continue
+        category=""
+        if root is not None and name in folders:
+            try:
+                rel=folders[name].relative_to(root)
+                category=" / ".join(rel.parts[:-1]) if len(rel.parts)>1 else ""
+            except ValueError:
+                pass
+        rows.append(dict(id=name,name=station_title(groups,name),category=category,
+                         count=len(groups[name])))
+    return rows
+
+
+def filter_stations(rows, category="", query=""):
+    term=query.strip().casefold()
+    return [row for row in rows
+            if (not category or row["category"]==category)
+            and term in " ".join((row["name"],row["category"])).casefold()]
 
 
 def bind_field(field):
@@ -315,6 +342,7 @@ class Dashboard:
         self.names=None
         self.popup=None
         self.section="Эфир"
+        self.station_category=""
         self.root.bind("<Escape>",lambda event:self.view("Эфир")
                        if self.section!="Эфир" and event.widget.winfo_toplevel()==root else None)
         root.after(REFRESH_MS,self.tick)
@@ -375,6 +403,13 @@ class Dashboard:
         folder_index=None
         folder_source=None
         offset=0
+        category_choices=[]
+        if station:
+            category_bar=tk.Frame(w,bg=PANEL)
+            category_bar.pack(fill="x",pady=(0,12))
+            label(category_bar,"Категория",14,MUTED).pack(side="left",padx=(0,12))
+            category_select=ttk.Combobox(category_bar,state="readonly")
+            category_select.pack(side="left",fill="x",expand=True)
         if library:
             folder_bar=tk.Frame(w,bg=PANEL)
             folder_bar.pack(fill="x",pady=(0,8))
@@ -388,21 +423,28 @@ class Dashboard:
         actions.pack(side="bottom",fill="x",pady=8)
         bar=ttk.Scrollbar(w)
         bar.pack(side="right",fill="y")
-        box=ttk.Treeview(w,columns=("name","details"),show="headings",style="Studio.Treeview",
+        columns=("name","category","count") if station else ("name","details")
+        box=ttk.Treeview(w,columns=columns,show="headings",style="Studio.Treeview",
                          selectmode="browse",yscrollcommand=bar.set)
         box.heading("name",text="Название",anchor="w")
-        box.heading("details",text="Папка / сведения" if library else "Сведения",anchor="w")
         box.column("name",width=340,minwidth=150,stretch=True)
-        box.column("details",width=250,minwidth=100,stretch=True)
+        if station:
+            box.heading("category",text="Категория",anchor="w")
+            box.heading("count",text="Треков",anchor="e")
+            box.column("category",width=200,minwidth=100,stretch=True)
+            box.column("count",width=90,minwidth=65,stretch=False,anchor="e")
+        else:
+            box.heading("details",text="Папка / сведения" if library else "Сведения",anchor="w")
+            box.column("details",width=250,minwidth=100,stretch=True)
         box.pack(fill="both",expand=True)
         bar.configure(command=box.yview)
         def selected():
             chosen=box.selection()
             return int(chosen[0]) if chosen else None
-        def add_row(row,name,details):
+        def add_row(row,name,*details):
             row_id=len(rows)
             rows.append(row)
-            box.insert("","end",iid=str(row_id),values=(name,details))
+            box.insert("","end",iid=str(row_id),values=(name,*details))
         rows=[]
         player=version=None
 
@@ -412,8 +454,25 @@ class Dashboard:
             rows.clear()
             box.delete(*box.get_children())
             if station:
-                data=({"title":a,"artist":str(len(s.artists[a]))+" тр.","id":a}
-                      for a in sorted(s.artists,key=str.casefold))
+                catalog=station_rows(s.artists,getattr(s,"root",None))
+                category_choices[:]=[""]+sorted({row["category"] for row in catalog if row["category"]},
+                                               key=str.casefold)
+                if self.station_category not in category_choices:
+                    self.station_category=""
+                choices=(ALL_CATEGORIES,)+tuple(name if name!=ALL_CATEGORIES else name+" (папка)"
+                                                 for name in category_choices[1:])
+                category_select.configure(values=choices,
+                                          state="readonly" if len(choices)>1 else "disabled")
+                category_select.current(category_choices.index(self.station_category))
+                data=filter_stations(catalog,self.station_category,query.get())
+                for row in data[:500]:
+                    add_row(row,row["name"],row["category"] or "—",row["count"])
+                box.yview_moveto(0)
+                count=f"Станций: {len(data)}"
+                if len(data)>500:
+                    count+=" · Показаны первые 500, уточни поиск"
+                note.configure(text=msg or count)
+                return
             elif library:
                 if folder_source is not s.artists:
                     folder_source=s.artists
@@ -532,6 +591,22 @@ class Dashboard:
             if title=="Избранное":
                 button(actions,"Убрать",lambda:perform("unlike")).pack(side="left")
         button(actions,"Обновить",refresh).pack(side="right")
+        if station:
+            def category_changed(_event):
+                index=category_select.current()
+                self.station_category=category_choices[index] if 0<=index<len(category_choices) else ""
+                refresh()
+
+            def choose_station(event):
+                row_id=box.identify_row(event.y)
+                if row_id and box.identify_region(event.x,event.y)=="cell":
+                    box.selection_set(row_id)
+                    perform("now")
+                    return "break"
+
+            category_select.bind("<<ComboboxSelected>>",category_changed)
+            box.bind("<Double-Button-1>",choose_station)
+            box.bind("<Return>",lambda _event:perform("now"))
         if library:
             def open_selected(_event):
                 index=selected()
