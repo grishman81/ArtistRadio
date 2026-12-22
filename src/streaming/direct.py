@@ -98,20 +98,33 @@ def program(tracks, seconds, notice, stop, skip, mobile=None):
                     original = tracks
                     switched = None
                     fallback = None
-            yield blend(tail, head)
-            tail = np.empty((0, 2), dtype="<i2")
-            while not stop.is_set() and not skip.is_set():
-                data = read_pcm(decoder.stdout, size or BLOCK)
-                if not len(data):
+            # Emit completed mixes intact. For ordinary playback keep the next
+            # fade window in order, starting at the first unsent PCM frame.
+            if len(tail):
+                yield blend(tail, head)
+                pending = head[:0]
+            else:
+                pending = head
+            while not stop.is_set():
+                if skip.is_set():
+                    skip.clear()
+                    if len(pending) < size:
+                        extra = read_pcm(decoder.stdout, size - len(pending))
+                        pending = np.concatenate([pending, extra])
+                    tail = pending[:size]
                     break
-                combined = np.concatenate([tail, data])
-                count = max(0, len(combined) - size)
-                if count:
-                    yield combined[:count]
-                tail = combined[count:]
-            if skip.is_set():
-                skip.clear()
-                tail = tail[:0]
+                if len(pending) <= size:
+                    data = read_pcm(decoder.stdout, size or BLOCK)
+                    if not len(data):
+                        tail = pending
+                        break
+                    pending = np.concatenate([pending, data])
+                    continue
+                count = min(BLOCK, len(pending) - size)
+                yield pending[:count]
+                pending = pending[count:]
+            if stop.is_set():
+                return
 
 
 @contextmanager
@@ -161,7 +174,7 @@ def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, ski
             with closing(program(tracks, seconds, notice, stop, skip, mobile)) as audio:
                 for chunk in audio:
                     for offset in range(0, len(chunk), BLOCK):
-                        if stop.is_set() or skip.is_set():
+                        if stop.is_set():
                             break
                         block = chunk[offset:offset+BLOCK]
                         encoder.stdin.write(block.tobytes())
