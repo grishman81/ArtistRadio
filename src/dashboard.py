@@ -8,7 +8,7 @@ from tkinter import ttk, messagebox
 
 from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 
-from src.mobile import cover, info, key
+from src.mobile import FolderCatalog, cover, info, key
 from src.streaming.direct import RATE
 
 BG, PANEL, WELL = "#15111a", "#211b26", "#302733"
@@ -236,6 +236,7 @@ class Dashboard:
             return
         s=self.s
         station=title=="Станции"
+        library=title=="Медиатека"
         w=self.popup=tk.Toplevel(self.root,bg=PANEL,padx=20,pady=18)
         w.title("ArtistRadio   /   "+title)
         w.geometry("740x520")
@@ -246,6 +247,17 @@ class Dashboard:
         search=ttk.Entry(w,textvariable=query)
         search.pack(fill="x",pady=12)
         search.focus_set()
+        folder_stack=[("root","Папки")]
+        folder_index=None
+        folder_source=None
+        offset=0
+        if library:
+            folder_bar=tk.Frame(w,bg=PANEL)
+            folder_bar.pack(fill="x",pady=(0,8))
+            trail=label(folder_bar,"Папки",14,MUTED,wraplength=550,justify="left")
+            trail.pack(side="left",fill="x",expand=True)
+            up=button(folder_bar,"↑ Вверх",lambda:back())
+            up.pack(side="right")
         note=label(w,"",14,RED)
         note.pack(side="bottom",fill="x",pady=6)
         actions=tk.Frame(w,bg=PANEL)
@@ -260,15 +272,37 @@ class Dashboard:
         player=version=None
 
         def refresh(*_,msg=""):
-            nonlocal player,version
+            nonlocal player,version,folder_index,folder_source,offset
             player=p=s.mobile
             rows.clear()
             box.delete(0,"end")
             if station:
                 data=({"title":a,"artist":str(len(s.artists[a]))+" тр.","id":a}
                       for a in sorted(s.artists,key=str.casefold))
-            elif title=="Медиатека":
-                data=(info(t) for group in s.artists.values() for t in group)
+            elif library:
+                if folder_source is not s.artists:
+                    folder_source=s.artists
+                    folder_index=FolderCatalog(getattr(s,"root",None),
+                                               (t for group in s.artists.values() for t in group))
+                    folder_stack[:]=[("root","Папки")]
+                    offset=0
+                term=query.get().strip()
+                data=folder_index.children(folder_stack[-1][0],term)
+                trail.configure(text="Результаты поиска" if term else " / ".join(name for _,name in folder_stack))
+                up.configure(state="normal" if term or len(folder_stack)>1 else "disabled")
+                total=len(data)
+                offset=min(offset,max(0,(total-1)//500*500))
+                prev.configure(state="normal" if offset else "disabled")
+                following.configure(state="normal" if offset+500<total else "disabled")
+                data=data[offset:offset+500]
+                for row in data:
+                    rows.append(row)
+                    name="  📁  "+row["name"] if row["kind"]=="folder" else "  ♫  "+row["filename"]
+                    if term and row.get("location"):
+                        name+="   ·   "+row["location"]
+                    box.insert("end",name)
+                note.configure(text=msg or (f"Элементов: {total}  ·  {offset+1}–{offset+len(rows)}" if total else "Нет музыкальных файлов"))
+                return
             elif not p:
                 data=[]
                 msg="Раздел доступен при вещании с веб-плеером"
@@ -304,6 +338,13 @@ class Dashboard:
                 return
             row=rows[box.curselection()[0]]
             uid=row["id"]
+            if library and row["kind"]=="folder":
+                if action=="now":
+                    folder_stack.append((uid,row["name"]))
+                    offset_page(0,reset=True)
+                else:
+                    note.configure(text="Открой папку, чтобы добавить трек")
+                return
             code=409
             if station and not s.busy and uid in s.artists:
                 self.values[1].set(uid)
@@ -339,14 +380,39 @@ class Dashboard:
                          409:"Эфир занят. Повтори после перехода.",429:"Очередь заполнена",
                          412:"Очередь изменилась. Выбери заново."}.get(code,"Не удалось выполнить действие"))
 
-        button(actions,"Выбрать" if station else "В эфир сейчас",lambda:perform("now"),True).pack(side="left")
+        def offset_page(delta,reset=False):
+            nonlocal offset
+            offset=0 if reset else max(0,offset+delta)
+            refresh()
+
+        def back():
+            if query.get():
+                query.set("")
+            elif len(folder_stack)>1:
+                folder_stack.pop()
+                offset_page(0,reset=True)
+
+        def search_changed(*_):
+            offset_page(0,reset=True)
+
+        button(actions,"Выбрать" if station else "Открыть / в эфир" if library else "В эфир сейчас",lambda:perform("now"),True).pack(side="left")
         if not station:
             for caption,action in ([("Убрать","remove")] if title=="Очередь" else [("+ В очередь","add")]):
                 button(actions,caption,lambda a=action:perform(a)).pack(side="left",padx=8)
             if title=="Избранное":
                 button(actions,"Убрать",lambda:perform("unlike")).pack(side="left")
         button(actions,"Обновить",refresh).pack(side="right")
-        query.trace_add("write",refresh)
+        if library:
+            def open_selected(_event):
+                if box.curselection() and rows[box.curselection()[0]]["kind"]=="folder":
+                    perform("now")
+            box.bind("<Double-Button-1>",open_selected)
+            box.bind("<Return>",open_selected)
+            following=button(actions,"›",lambda:offset_page(500))
+            following.pack(side="right",padx=4)
+            prev=button(actions,"‹",lambda:offset_page(-500))
+            prev.pack(side="right")
+        query.trace_add("write",search_changed if library else refresh)
         refresh()
 
     def paint(self,t):
