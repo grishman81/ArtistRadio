@@ -90,6 +90,24 @@ input{width:100%;padding:12px;border:0;border-radius:10px;font:inherit;margin:10
 .pager{display:flex;align-items:center;justify-content:space-between;margin-top:18px;border-top:1px solid #fff2;padding-top:10px}
 .pager button{color:var(--accent);padding:0 6px}
 @media(max-width:500px){#panel.directory{padding-inline:15px}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.trail{display:flex;align-items:center;gap:12px;min-width:0}
+.trail button,.songActions button{color:var(--accent);font-weight:600;white-space:nowrap}
+.trail b{font-size:18px;margin:0}
+.songRow{display:flex;align-items:center;gap:14px;padding:12px 0;border-bottom:1px solid #fff2}
+.songRow .details{flex:1;min-width:0}
+.songRow b,.songRow small{display:block;white-space:normal;overflow-wrap:anywhere}
+.songRow small{margin-top:5px;color:#cebfcb}
+.songRow time{font-variant-numeric:tabular-nums;color:#e3dbe2;font-size:14px}
+.songActions{display:flex;gap:10px}
+.songActions button{padding:0 12px;border-radius:12px;font-size:14px;background:#ff796817}
+.songActions button:last-child{color:#f1e7ef;background:#ffffff0e}
+.songRow .thumb{width:58px;height:58px;border-radius:10px}
+.catalogStatus{color:#ffd2c9;display:block;padding-bottom:4px}
+@media(max-width:680px){
+ .songRow{flex-wrap:wrap;gap:8px 12px}
+ .songActions{width:100%}.songActions button{flex:1;padding:0 5px}
+ .songRow .thumb{width:44px;height:44px}
+}
 </style>
 <div id="glow"></div>
 <main>
@@ -131,6 +149,7 @@ async function api(url,method='GET'){
   if(localStorage.arSavedKey===token)localStorage.removeItem('arSavedKey')
   if(sessionStorage.arKey===token)sessionStorage.removeItem('arKey')
  }
+ if(r.status===429)throw Error('Очередь заполнена. В ней уже 100 песен.')
  if(!r.ok)throw Error(r.status===403?'Открой личную ссылку из окна плеера':r.status===409?'Эфир занят, повтори через пару секунд':'Нет данных ArtistRadio. Проверь запуск станции.')
  return r
 }
@@ -170,6 +189,8 @@ function render(d){
  $('upTitle').textContent=u.title||'Очередь пуста'
  $('play').disabled=false;$('next').disabled=!d.live||d.fade||!!d.pending
  if(d.pending)$('live').textContent='СМЕНА СТАНЦИИ'
+ if((d.failed_requests||0)>(data.failed_requests??d.failed_requests))note('Не удалось прочитать заказанную песню.')
+ if(panel.open&&$('heading').textContent==='Очередь'&&JSON.stringify(data.queue)!==JSON.stringify(d.queue))items(d.queue)
  if(d.switch_error&&d.switch_error!==data.switch_error)note('Не удалось прочитать треки. Продолжаем прежнюю станцию.')
  if(d.active!==data.active||d.pending!==data.pending)markStations(d)
  art($('art'),t.id);art(document.querySelector('.thumb'),u.id)
@@ -203,7 +224,7 @@ $('heart').onclick=()=>{
  localStorage.arFav=JSON.stringify(favorites);render(data)
 }
 function show(title){
- panel.classList.toggle('directory',title==='Станции')
+ panel.classList.toggle('directory',title==='Станции'||title==='Медиатека')
  $('heading').textContent=title;$('list').replaceChildren();panel.showModal()
 }
 function items(rows,box=$('list')){
@@ -211,7 +232,7 @@ function items(rows,box=$('list')){
  if(!rows.length)box.textContent='Пока пусто'
  for(const t of rows){
  const div=document.createElement('div'),line=document.createElement('p')
- div.className='item';div.textContent=t.title;line.textContent=[t.artist,t.album].filter(Boolean).join(' · ')
+ div.className='item';div.textContent=t.title;line.textContent=[t.requested?'По заявке':'',t.artist,t.album,t.duration?clock(t.duration):''].filter(Boolean).join(' · ')
  div.append(line);box.append(div)
  }
 }
@@ -245,6 +266,7 @@ function clearPortraits(){
 panel.onclose=()=>{clearPortraits();panel.classList.remove('directory')}
 function markStations(state){
  for(const card of document.querySelectorAll('.card')){
+  if(!card.dataset.id)continue
   const id=card.dataset.id
   card.setAttribute('aria-current',String(id===state.active))
   card.querySelector('.badge').textContent=id===state.pending?'ПЕРЕХОД':id===state.active?'● В ЭФИРЕ':''
@@ -268,11 +290,25 @@ function numberOfTracks(n){
  const ending=n%100>=11&&n%100<=14?'ов':n%10===1?'':n%10>=2&&n%10<=4?'а':'ов'
  return n+' трек'+ending
 }
+function make(tag,cls,text=''){
+ const e=document.createElement(tag);e.className=cls;e.textContent=text;return e
+}
+function fillPictures(jobs,run){
+  async function worker(){
+   while(jobs.length&&pageRun===run){
+    const {pic,id,route='/portrait'}=jobs.shift()
+    try{
+     const blob=await(await api(route+'?id='+id)).blob()
+     if(run!==pageRun)return
+     const img=new Image();img.alt='';img.src=URL.createObjectURL(blob)
+     portraits.push(img.src);pic.append(img)
+    }catch{}
+   }
+  }
+  for(let i=0;i<3;i++)worker()
+}
 $('stations').onclick=async()=>{
  show('Станции')
- const make=(tag,cls,text='')=>{
-  const e=document.createElement(tag);e.className=cls;e.textContent=text;return e
- }
  const finder=make('div','finder'),search=make('input',''),feedback=make('small','','Загрузка…')
  search.type='search';search.placeholder='Найти исполнителя';search.setAttribute('aria-label',search.placeholder)
  feedback.setAttribute('role','status')
@@ -305,18 +341,7 @@ $('stations').onclick=async()=>{
    cards.append(card);jobs.push({pic,id:s.id})
   }
   markStations(data)
-  async function worker(){
-   while(jobs.length&&pageRun===run){
-    const {pic,id}=jobs.shift()
-    try{
-     const blob=await(await api('/portrait?id='+id)).blob()
-     if(run!==pageRun)return
-     const img=new Image();img.alt='';img.src=URL.createObjectURL(blob)
-     portraits.push(img.src);pic.append(img)
-    }catch{}
-   }
-  }
-  for(let i=0;i<3;i++)worker()
+  fillPictures(jobs,run)
   if(results.length>size){
    const prev=make('button','','‹ Назад'),next=make('button','','Далее ›')
    prev.disabled=!page;next.disabled=(page+1)*size>=results.length
@@ -328,19 +353,102 @@ $('stations').onclick=async()=>{
  search.oninput=()=>display()
  display()
 }
-$('library').onclick=$('search').onclick=()=>{
+function openCatalog(focusSearch){
  show('Медиатека')
- const input=document.createElement('input'),box=document.createElement('div')
- input.placeholder='Исполнитель, альбом или трек';$('list').append(input,box)
- let delay,seq=0
- input.oninput=()=>{
- clearTimeout(delay);const current=++seq
- delay=setTimeout(async()=>{
- try{const rows=await(await api('/library?q='+encodeURIComponent(input.value))).json()
- if(seq===current)items(rows,box)}catch(e){box.textContent=e.message}
- },220)}
- input.oninput();input.focus()
+ const finder=make('div','finder'),search=make('input',''),status=make('small','catalogStatus')
+ search.type='search';search.placeholder='Исполнитель, альбом, трек или год';search.maxLength=120
+ search.setAttribute('aria-label',search.placeholder);status.setAttribute('role','status')
+ const trail=make('div','trail'),box=make('div',''),pager=make('div','pager')
+ finder.append(search,status);$('list').append(finder,trail,box,pager)
+ const stack=[{title:'Исполнители',path:'',page:0}]
+ let delay,revision=0
+ function enter(row,kind){
+  const param=kind==='artists'?'artist':'album'
+  stack.push({title:row.name,path:param+'='+row.id,page:0})
+  display()
+ }
+ function picture(row,css){
+  const pic=make('span',css,row.name?.slice(0,1).toUpperCase()||'♫')
+  pic.setAttribute('aria-hidden','true')
+  pic.style.setProperty('--h',String(parseInt(row.id.slice(0,4),16)%360))
+  return pic
+ }
+ function song(t,jobs){
+  const line=make('div','songRow'),details=make('div','details'),actions=make('div','songActions')
+  const pic=picture(t,'thumb')
+  const label=[t.artist,t.album,t.year,t.disc>1?'Диск '+t.disc:''].filter(Boolean).join(' · ')
+  details.append(make('b','',(t.number?t.number+'. ':'')+t.title),make('small','',label))
+  const play=make('button','','В эфир сейчас'),add=make('button','','＋ В очередь')
+  play.onclick=async()=>{
+   if(!confirm('Включить «'+t.title+'» для всех слушателей сейчас?'))return
+   play.disabled=true
+   try{
+    await api('/play?id='+t.id,'POST')
+    if(line.isConnected)panel.close()
+    note('Включаем «'+t.title+'»');poll()
+   }catch(e){status.textContent=e.message}
+   finally{play.disabled=false}
+  }
+  add.onclick=async()=>{
+   add.disabled=true
+   try{
+    const reply=await api('/enqueue?id='+t.id,'POST')
+    status.textContent=(reply.status===204?'Уже в очереди · ':'Добавлено · ')+t.title
+    add.textContent='✓ В очереди';poll()
+   }catch(e){status.textContent=e.message}
+   finally{add.disabled=false}
+  }
+  actions.append(play,add)
+  line.append(pic,details,make('time','',t.duration?clock(t.duration):'—'),actions)
+  box.append(line);jobs.push({pic,id:t.album_id,route:'/album-art'})
+ }
+ async function display(){
+  const rev=++revision
+  clearPortraits()
+  const run=pageRun,term=search.value.trim()
+  const view=term?{path:'q='+encodeURIComponent(term),title:'Результаты поиска',page:searchPage}:stack.at(-1)
+  panel.scrollTop=0;trail.replaceChildren();box.replaceChildren();pager.replaceChildren()
+  if(stack.length>1||term){
+   const back=make('button','','‹ Назад')
+   back.onclick=()=>{clearTimeout(delay);if(term)search.value='';else stack.pop();display()}
+   trail.append(back)
+  }
+  trail.append(make('b','',view.title))
+  status.textContent='Загрузка…'
+  let result
+  try{result=await(await api('/catalog?page='+view.page+'&'+view.path)).json()}
+  catch(e){if(rev===revision)status.textContent=e.message;return}
+  if(rev!==revision||!finder.isConnected||run!==pageRun||!panel.open)return
+  const {kind,total,rows}=result,jobs=[]
+  status.textContent=!total?'Ничего не найдено':kind==='songs'?numberOfTracks(total):
+    (kind==='albums'?'Альбомов: ':'Исполнителей: ')+total
+  box.className=kind==='songs'?'':'cards'
+  for(const row of rows){
+   if(kind==='songs'){song(row,jobs);continue}
+   const card=make('button','card'),pic=picture(row,'portrait')
+   card.title=row.name
+   card.append(pic,make('b','',row.name),make('small','',[row.year,numberOfTracks(row.count)].filter(Boolean).join(' · ')))
+   card.onclick=()=>enter(row,kind)
+   box.append(card);jobs.push({pic,id:row.id,route:kind==='artists'?'/portrait':'/album-art'})
+  }
+  fillPictures(jobs,run)
+  if(total>12){
+   const prev=make('button','','‹ Ранее'),next=make('button','','Далее ›')
+   function move(delta){if(term)searchPage+=delta;else view.page+=delta;display()}
+   prev.disabled=!view.page;next.disabled=(view.page+1)*12>=total
+   prev.onclick=()=>move(-1);next.onclick=()=>move(1)
+   pager.append(prev,make('small','',(view.page+1)+' / '+Math.ceil(total/12)),next)
+  }
+ }
+ let searchPage=0
+ search.oninput=()=>{
+  revision++;clearTimeout(delay);searchPage=0
+  delay=setTimeout(()=>{if(finder.isConnected&&panel.open)display()},220)
+ }
+ display();if(focusSearch)search.focus()
 }
+$('library').onclick=()=>openCatalog(false)
+$('search').onclick=()=>openCatalog(true)
 $('heart').disabled=true
 poll();setInterval(poll,900);document.addEventListener('visibilitychange',poll)
 </script></html>
