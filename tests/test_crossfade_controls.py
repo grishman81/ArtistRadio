@@ -1,0 +1,86 @@
+"""Measure the overlap and continuity of automatic and requested transitions."""
+from contextlib import closing
+from pathlib import Path
+import tempfile
+from threading import Event
+import unittest
+from unittest.mock import patch
+import wave
+import shutil
+
+import numpy as np
+
+from src.library.models import Track
+from src.mobile import Mobile
+from src.streaming.direct import RATE, program
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "requires FFmpeg")
+class CrossfadeControls(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.skip = Event()
+        self.a, self.b = self.make_track("A", 0), self.make_track("B", 1)
+        fixed = patch("src.streaming.direct.random.shuffle", lambda xs: None)
+        fixed.start()
+        self.addCleanup(fixed.stop)
+
+    def make_track(self, artist, channel):
+        path = self.root / (artist+".wav")
+        pcm = np.zeros((RATE*18, 2), dtype="<i2")
+        # Independent channels, changing once per 100 ms to detect dropped frames.
+        pcm[:, channel] = 10000 + np.arange(len(pcm)) // (RATE//10)*50
+        with wave.open(str(path), "wb") as file:
+            file.setparams((2, 2, RATE, 0, "NONE", ""))
+            file.writeframes(pcm.tobytes())
+        return Track(path=path, title=artist, artist=artist, duration=18)
+
+    def transition(self, trigger, seconds=5, station=False):
+        mobile = None
+        tracks = [self.a, self.b]
+        if station:
+            mobile = Mobile("127.0.0.1", self.root, {"A":[self.a], "B":[self.b]},
+                            "A", 8000, "/radio", self.skip, web_port=0)
+            self.addCleanup(mobile.close)
+            tracks = [self.a]
+        seen = []
+        frames = 0
+        with closing(program(tracks, seconds, seen.append, Event(), self.skip, mobile)) as audio:
+            while len(seen) < 2:
+                chunk = next(audio)
+                if len(seen) == 2:
+                    break
+                frames += len(chunk)
+                if trigger and frames >= round(trigger * RATE):
+                    if mobile:
+                        mobile.pending = next(k for k,v in mobile.stations.items() if v=="B")
+                    self.skip.set()
+        if mobile:
+            self.assertEqual(mobile.state["station"], "B Radio")
+        self.assertEqual(frames, round((trigger or 13)*RATE))
+        return chunk
+
+    def verify_mix(self, trigger, station=False):
+        chunk = self.transition(trigger, station=station)
+        self.assertEqual(len(chunk), 5*RATE)
+        self.assertEqual(chunk[0,0], 10000 + round((trigger or 13)*10)*50)
+        self.assertEqual(chunk[-1,1], 12450)
+        self.assertTrue(np.all(chunk[30:-30] > 0))
+        mid = chunk[len(chunk)//2]
+        self.assertAlmostEqual(int(mid[1]), 5625, delta=2)
+
+    def test_auto(self):
+        self.verify_mix(None)
+
+    def test_next(self):
+        self.verify_mix(6.7)
+
+    def test_station(self):
+        self.verify_mix(1.3, station=True)
+
+    def test_disabled(self):
+        chunk = self.transition(1.3, 0)
+        self.assertTrue(np.all(chunk[:,0] == 0))
+        self.assertTrue(np.all(chunk[:,1] > 0))
