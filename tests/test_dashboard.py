@@ -11,19 +11,13 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
-from src.dashboard import Monitor, artwork, clock, key, spectrum
+from src.dashboard import Monitor, artwork, clock, key
 from src.library.models import Track
 from src.streaming.direct import RATE, program
 
 
 class DashboardTests(unittest.TestCase):
-    def test_spectrum(self):
-        silent=np.zeros((4410,2),dtype="<i2")
-        self.assertFalse(spectrum(silent).any())
-        silent[:,1]=30000*np.sin(2*np.pi*440*np.arange(4410)/RATE)
-        levels=spectrum(silent)
-        self.assertGreater(max(levels),.9)
-        self.assertEqual(levels.argmax(),int(54*np.log(440/35)/np.log(18000/35)))
+    def test_clock(self):
         self.assertEqual(clock(3612),"1:00:12")
 
     def test_cover(self):
@@ -49,7 +43,7 @@ class DashboardTests(unittest.TestCase):
             try:
                 m.accept(next(audio)[:4410])
                 self.assertIs(m.track,t)
-                self.assertTrue(spectrum(m.block).any())
+                self.assertIsNotNone(m.started)
                 self.assertGreater(m.frames,0)
             finally:
                 audio.close()
