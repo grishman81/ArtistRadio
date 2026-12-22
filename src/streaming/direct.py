@@ -50,7 +50,7 @@ def read_pcm(stream, frames):
     return np.frombuffer(stream.read(frames * 4), dtype="<i2").reshape(-1, 2)
 
 
-def program(tracks, seconds, notice, stop, skip, mobile=None):
+def program(tracks, seconds, notice, stop, skip, mobile=None, monitor=None):
     """Hold only a tail and a head, not an entire song or library."""
     tail = np.empty((0, 2), dtype="<i2")
     failed = 0
@@ -102,6 +102,8 @@ def program(tracks, seconds, notice, stop, skip, mobile=None):
                 upcoming = next(order)
             failed = 0
             notice(f"{track.artist} — {track.title}")
+            if monitor:
+                monitor.begin(track, upcoming)
             if mobile:
                 mobile.begin(track, upcoming, len(tail), len(head), RATE, switched)
                 if switched is not None:
@@ -159,7 +161,7 @@ def source(port, mount, password):
             yield conn
 
 
-def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, skip, mobile=None):
+def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, skip, mobile=None, monitor=None):
     if not tracks or not 0 <= seconds <= 12 or bitrate not in (128, 192, 256, 320):
         raise ValueError("Проверь исполнителя, битрейт и длительность перехода (0–12 с)")
     args = ["-re", "-probesize", "32", "-analyzeduration", "1", "-f", "s16le", "-ar", str(RATE), "-ac", "2",
@@ -181,13 +183,15 @@ def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, ski
         pump = Thread(target=send)
         pump.start()
         try:
-            with closing(program(tracks, seconds, notice, stop, skip, mobile)) as audio:
+            with closing(program(tracks, seconds, notice, stop, skip, mobile, monitor)) as audio:
                 for chunk in audio:
                     for offset in range(0, len(chunk), BLOCK):
                         if stop.is_set():
                             break
                         block = chunk[offset:offset+BLOCK]
                         encoder.stdin.write(block.tobytes())
+                        if monitor:
+                            monitor.accept(block)
                         if mobile:
                             mobile.advance(len(block))
         finally:
