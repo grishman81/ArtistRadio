@@ -20,7 +20,8 @@ def key(track):
 
 def info(track):
     return dict(id=key(track), artist=track.artist, album=track.album,
-                title=track.title or track.path.stem, duration=track.duration)
+                title=track.title or track.path.stem, duration=track.duration,
+                year=track.year, number=track.track, disc=track.disc)
 
 
 class Mobile:
@@ -36,6 +37,29 @@ class Mobile:
         self.stations = {key(group[0]): name for name, group in
                          sorted(artists.items(), key=lambda pair: pair[0].casefold()) if group}
         self.active = key(artists[artist][0]) if artists.get(artist) else None
+        self.requests = deque()
+        self.immediate = None
+        self.inflight = None
+        self.failed_requests = 0
+        self.albums = {}
+        self.album_ids = {}
+        self.discography = {}
+        self.search_index = []
+        for artist_id, name in self.stations.items():
+            groups = {}
+            for track in artists[name]:
+                album = track.album or "Без альбома"
+                groups.setdefault((album, track.year), []).append(track)
+                self.search_index.append((f"{name} {album} {track.title} {track.year or ''}".casefold(), track))
+            releases = []
+            for (album, year), songs in groups.items():
+                songs.sort(key=lambda t: (t.disc or 1, t.track or 99999, t.path.name.casefold()))
+                album_id = key(songs[0])
+                self.albums[album_id] = songs
+                for song in songs:
+                    self.album_ids[id(song)] = album_id
+                releases.append(dict(id=album_id, name=album, year=year, count=len(songs)))
+            self.discography[artist_id] = sorted(releases, key=lambda a: (-(a["year"] or 0), a["name"].casefold()))
         self.pending = None
         self.switch_error = None
         self.thumbnail = lru_cache(maxsize=100)(self._thumbnail)
@@ -53,19 +77,97 @@ class Mobile:
         return [dict(id=k, name=name, count=len(self.artists[name]))
                 for k, name in self.stations.items()]
 
-    def _thumbnail(self, station):
+    def catalog(self, query):
+        def arg(k):
+            return query.get(k, [""])[0]
+        term = arg("q").strip().casefold()[:120]
+        page = min(1000000, max(0, int(arg("page") or 0)))
+        kind = "artists"
+        if term:
+            words = term.split()
+            rows = [t for text, t in self.search_index if all(w in text for w in words)]
+            kind = "songs"
+        elif arg("album"):
+            rows = self.albums[arg("album")]
+            kind = "songs"
+        elif arg("artist"):
+            rows = self.discography[arg("artist")]
+            kind = "albums"
+        else:
+            rows = self.station_list()
+        start = page * 12
+        chunk = rows[start:start+12]
+        if kind == "songs":
+            chunk = [dict(info(t), album_id=self.album_ids[id(t)]) for t in chunk]
+        return dict(kind=kind, total=len(rows), rows=chunk)
+
+    def request_track(self, track_id, now):
+        with self.lock:
+            if track_id not in self.tracks:
+                return 404
+            if not self.live() or self.pending is not None:
+                return 409
+            if now:
+                if self.state["fade"] or self.skip.is_set() or self.immediate or self.inflight:
+                    return 409
+                if track_id in self.requests:
+                    self.requests.remove(track_id)
+                self.immediate = track_id
+                self.skip.set()
+            else:
+                if track_id in self.requests or track_id in (self.immediate, self.inflight):
+                    return 204
+                if len(self.requests) >= 100:
+                    return 429
+                self.requests.append(track_id)
+            return 202
+
+    def take_track(self):
+        with self.lock:
+            if self.pending is not None:
+                return None
+            if self.immediate:
+                self.inflight, self.immediate = self.immediate, None
+                self.skip.clear()
+            elif self.requests:
+                self.inflight = self.requests.popleft()
+            else:
+                return None
+            return self.tracks[self.inflight]
+
+    def track_failed(self):
+        with self.lock:
+            self.inflight = None
+            self.failed_requests += 1
+
+    def snapshot(self):
+        with self.lock:
+            ids = [k for k in (self.inflight, self.immediate) if k] + list(self.requests)
+            queue = [dict(info(self.tracks[k]), requested=True) for k in ids]
+            auto = self.state["queue"]
+            if queue and auto and queue[-1]["id"] == auto[0]["id"]:
+                auto = []
+            return dict(self.state, queue=queue + auto, live=self.live(),
+                        active=self.active, pending=self.pending, switch_error=self.switch_error,
+                        failed_requests=self.failed_requests)
+
+    def _thumbnail(self, station, album=False):
         from PIL import Image, ImageOps
-        group = self.artists[self.stations[station]]
+        group = self.albums[station] if album else self.artists[self.stations[station]]
         root = self.root.resolve()
         folder = group[0].path.resolve().parent
         def sources():
-            for parent in (folder.parent, folder):
+            for parent in (() if album else (folder.parent, folder)):
                 if parent == root or not parent.is_relative_to(root):
                     continue
                 for name in ("artist.jpg", "artist.png"):
                     photo = (parent / name).resolve()
                     if photo.is_relative_to(root) and photo.is_file() and photo.stat().st_size <= 12000000:
                         yield photo.read_bytes()
+            if album:
+                for t in group[:3]:
+                    yield cover(self, key(t))
+                return
             albums = set()
             for track in group:
                 if track.path.parent not in albums:
@@ -106,6 +208,7 @@ class Mobile:
                 self.active = switched
                 self.state["station"] = self.stations[switched] + " Radio"
                 self.pending = None
+            self.inflight = None
             self.rate = rate
             self.frames = -max(0, tail-head)
             self.fade_end = min(tail, head)
@@ -181,14 +284,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlsplit(self.path)
-        if not self.authorized() or url.path not in ("/next", "/station"):
+        if not self.authorized() or url.path not in ("/next", "/station", "/play", "/enqueue"):
             return self.send(403)
         p = self.server.player
+        if url.path in ("/play", "/enqueue"):
+            track_id = parse_qs(url.query).get("id", [""])[0]
+            return self.send(p.request_track(track_id, url.path == "/play"))
         target = parse_qs(url.query).get("id", [""])[0] if url.path == "/station" else None
         if target is not None and target not in p.stations:
             return self.send(404)
         with p.lock:
-            if not p.live() or p.state["fade"] or p.skip.is_set() or p.pending is not None:
+            if (not p.live() or p.state["fade"] or p.skip.is_set() or p.pending is not None
+                    or p.immediate or p.inflight):
                 code = 409
             elif target is not None and target == p.active:
                 code = 204
@@ -209,17 +316,23 @@ class Handler(BaseHTTPRequestHandler):
         p = self.server.player
         query = parse_qs(url.query)
         if url.path == "/status":
-            with p.lock:
-                result = dict(p.state, live=p.live(), active=p.active,
-                              pending=p.pending, switch_error=p.switch_error)
+            result = p.snapshot()
+        elif url.path == "/catalog":
+            try:
+                result = p.catalog(query)
+            except KeyError:
+                return self.send(404)
+            except ValueError:
+                return self.send(400)
         elif url.path == "/stations":
             result = p.station_list()
-        elif url.path == "/portrait":
+        elif url.path in ("/portrait", "/album-art"):
             station = query.get("id", [""])[0]
-            if station not in p.stations:
+            album = url.path == "/album-art"
+            if station not in (p.albums if album else p.stations):
                 return self.send(404)
             try:
-                data = p.thumbnail(station)
+                data = p.thumbnail(station, album)
             except (ImportError, OSError, ValueError):
                 data = None
             return self.send(200, data, "image/jpeg") if data else self.send(404)
