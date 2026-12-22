@@ -374,7 +374,9 @@ class Studio:
             with self.mobile.lock:
                 artist = self.mobile.stations.get(self.mobile.active)
                 count = self.mobile.listeners
-            self.count.set(f"Слушают: {count}")
+            count_text=f"Слушают: {count}"
+            if self.count.get()!=count_text:
+                self.count.set(count_text)
             if artist and self.fields[1].get() != artist:
                 self.fields[1].set(artist)
                 self.remember()
