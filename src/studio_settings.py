@@ -45,8 +45,10 @@ def save_settings(values, host, previous_artist=""):
     return data
 
 
-def player_token(rotate=False):
-    path = profile() / "player.key"
+def player_token(rotate=False, role=None):
+    if role not in (None, "admin", "friend", "guest"):
+        raise ValueError("Invalid role")
+    path = profile() / (f"{role}.key" if role else "player.key")
     if not rotate:
         try:
             token = path.read_text(encoding="ascii").strip()
