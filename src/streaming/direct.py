@@ -1,0 +1,144 @@
+"""One continuous stereo MP3 encoder, independent of the desktop sound card."""
+import base64
+import random
+import re
+import socket
+import subprocess as sp
+from contextlib import contextmanager, closing
+from threading import Thread
+
+import numpy as np
+
+RATE = 44100
+BLOCK = RATE // 10
+FLAGS = getattr(sp, "CREATE_NO_WINDOW", 0)
+
+
+@contextmanager
+def process(args, **pipes):
+    with sp.Popen(["ffmpeg", "-nostdin", "-loglevel", "error", *args],
+                  creationflags=FLAGS, **pipes) as child:
+        try:
+            yield child
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def rotation(tracks):
+    order = list(tracks)
+    previous = None
+    while order:
+        random.shuffle(order)
+        if len(order) > 1 and order[0].path == previous:
+            order[0], order[-1] = order[-1], order[0]
+        for track in order:
+            previous = track.path
+            yield track
+
+
+def blend(left, right):
+    n = min(len(left), len(right))
+    if not n:
+        return np.concatenate([left, right])
+    gain = np.linspace(0, 1, n, dtype=np.float32)[:, None]
+    mix = left[-n:] * (1 - gain) + right[:n] * gain
+    return np.concatenate([left[:-n], mix.astype("<i2"), right[n:]])
+
+
+def read_pcm(stream, frames):
+    return np.frombuffer(stream.read(frames * 4), dtype="<i2").reshape(-1, 2)
+
+
+def program(tracks, seconds, notice, stop, skip):
+    """Hold only a tail and a head, not an entire song or library."""
+    tail = np.empty((0, 2), dtype="<i2")
+    failed = 0
+    for track in rotation(tracks):
+        if stop.is_set():
+            return
+        fade = min(seconds, track.duration / 2) if track.duration else seconds
+        size = int(RATE * fade)
+        args = ["-i", str(track.path), "-vn", "-ar", str(RATE),
+                "-ac", "2", "-f", "s16le", "pipe:1"]
+        with process(args, stdout=sp.PIPE) as decoder:
+            head = read_pcm(decoder.stdout, size or BLOCK)
+            if not len(head):
+                notice(f"Пропуск файла: {track.path}")
+                failed += 1
+                if failed >= len(tracks):
+                    raise ValueError("Нет читаемых аудиофайлов")
+                continue
+            failed = 0
+            notice(f"{track.artist} — {track.title}")
+            yield blend(tail, head)
+            tail = np.empty((0, 2), dtype="<i2")
+            while not stop.is_set() and not skip.is_set():
+                data = read_pcm(decoder.stdout, size or BLOCK)
+                if not len(data):
+                    break
+                combined = np.concatenate([tail, data])
+                count = max(0, len(combined) - size)
+                if count:
+                    yield combined[:count]
+                tail = combined[count:]
+            if skip.is_set():
+                skip.clear()
+                tail = tail[:0]
+
+
+@contextmanager
+def source(port, mount, password):
+    if not re.fullmatch(r"/[A-Za-z0-9_-][A-Za-z0-9._-]*", mount):
+        raise ValueError("Пример точки вещания: /artist-radio.mp3")
+    if not password or not 1 <= port <= 65535:
+        raise ValueError("Проверь порт и пароль source")
+    token = base64.b64encode(("source:" + password).encode()).decode()
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+        conn.sendall((
+            f"PUT {mount} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            f"Authorization: Basic {token}\r\nContent-Type: audio/mpeg\r\n"
+            "Ice-Name: ArtistRadio\r\nIce-Public: 0\r\n"
+            "Expect: 100-continue\r\nConnection: close\r\n\r\n"
+        ).encode("ascii"))
+        with conn.makefile("rb") as response:
+            status = response.readline(1024).split()
+            if len(status) < 2 or status[1] not in (b"100", b"200"):
+                code = status[1].decode(errors="replace") if len(status) > 1 else "?"
+                raise ValueError(f"Icecast HTTP {code}. Проверь пароль и свободна ли точка вещания.")
+            yield conn
+
+
+def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, skip):
+    if not tracks or not 0 <= seconds <= 12 or bitrate not in (128, 192, 256, 320):
+        raise ValueError("Проверь исполнителя, битрейт и длительность перехода (0–12 с)")
+    args = ["-re", "-f", "s16le", "-ar", str(RATE), "-ac", "2",
+            "-i", "pipe:0", "-c:a", "libmp3lame", "-b:a", f"{bitrate}k",
+            "-flush_packets", "1", "-f", "mp3", "pipe:1"]
+    with source(port, mount, password) as conn, process(
+        args, stdin=sp.PIPE, stdout=sp.PIPE
+    ) as encoder:
+        errors = []
+
+        def send():
+            try:
+                while data := encoder.stdout.read(4096):
+                    conn.sendall(data)
+            except OSError as exc:
+                errors.append(exc)
+                encoder.kill()
+
+        pump = Thread(target=send)
+        pump.start()
+        try:
+            with closing(program(tracks, seconds, notice, stop, skip)) as audio:
+                for chunk in audio:
+                    for offset in range(0, len(chunk), BLOCK):
+                        if stop.is_set() or skip.is_set():
+                            break
+                        encoder.stdin.write(chunk[offset:offset+BLOCK].tobytes())
+        finally:
+            encoder.kill()
+            pump.join()
+            if errors:
+                raise errors[0]

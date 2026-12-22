@@ -95,7 +95,7 @@ class AudioPlayer:
         elif process is self.secondary_process:
             self._secondary_session = session
 
-    def _start_ffplay(self, path: Path):
+    def _start_ffplay(self, path: Path, position=0.0):
         command = [
             "ffplay",
             "-nodisp",
@@ -105,6 +105,8 @@ class AudioPlayer:
             "-volume",
             "100",
         ]
+        if position > 0:
+            command.extend(["-ss", str(position)])
         if self.audio_device:
             command.extend(["-audio_device", self.audio_device])
         command.append(str(path))
@@ -116,7 +118,7 @@ class AudioPlayer:
         self.position = position
         self.started_at = time.time() - position
 
-        self.process = self._start_ffplay(path)
+        self.process = self._start_ffplay(path, position) if position else self._start_ffplay(path)
         self.playing = True
         self.paused = False
         self._primary_session = None

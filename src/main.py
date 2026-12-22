@@ -29,7 +29,7 @@ from src.audio.player import AudioPlayer
 from src.console.app import ConsoleApp
 
 
-VERSION = "0.5.1"
+VERSION = "1.0.0rc1"
 
 
 RADIO_STATE_FILE = Path(

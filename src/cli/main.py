@@ -4,7 +4,9 @@ CLI Entry Point
 """
 
 from pathlib import Path
+import os
 import sys
+from src.config import DEFAULT_ARTIST, MUSIC_ROOT
 import time
 from src.library.library import Library
 
@@ -90,9 +92,10 @@ def create_session():
         playlist_history,
     )
 
+    artist = os.getenv("AR_ARTIST", DEFAULT_ARTIST)
     station = Station(
-        name="Jennifer Lopez Radio",
-        artist="Jennifer Lopez",
+        name=f"{artist} Radio",
+        artist=artist,
         library=library,
         playlist=playlist,
     )
@@ -123,6 +126,24 @@ def main():
 
     command = sys.argv[1]
 
+    if command == "scan":
+        from src.library.manager import LibraryManager
+        root = Path(sys.argv[2] if len(sys.argv) > 2 else MUSIC_ROOT).resolve()
+        if not root.is_dir():
+            raise SystemExit(f"Music folder not found: {root}")
+        manager = LibraryManager(root, Path("database"))
+        try:
+            manager.build()
+        finally:
+            manager.close()
+        return
+
+    stop_file = Path(".artist-radio-stop")
+    if command == "stop":
+        stop_file.touch()
+        print("Stop command sent")
+        return
+
     session = create_session()
 
     cli = RadioCLI(session)
@@ -132,12 +153,6 @@ def main():
         cli.start()
 
         print("Radio started")
-
-    elif command == "stop":
-
-        cli.stop()
-
-        print("Radio stopped")
 
     elif command == "pause":
 
@@ -429,62 +444,40 @@ def main():
 
     elif command == "run":
 
-        cli.start()
-
-        if cli.session.player.current is None:
-
-            cli.session.play_next()
-
-        print()
-        print("📻 ArtistRadio Live")
-        print("--------------------")
-        print()
-
-        last_track = None
-
+        stop_file.unlink(missing_ok=True)
+        if not session.radio.station.library.get_tracks(session.radio.station.artist):
+            raise SystemExit("No tracks for this artist. Run scan and check AR_ARTIST.")
         streamer = None
-        if STREAM_ENABLED:
-            streamer = IcecastStreamer(
-                IcecastConfig(
-                    host=ICECAST_HOST,
-                    port=ICECAST_PORT,
-                    mount=ICECAST_MOUNT,
-                    password=ICECAST_PASSWORD,
-                    name=ICECAST_NAME,
-                    genre=ICECAST_GENRE,
-                    audio_device=STREAM_AUDIO_DEVICE,
-                    bitrate=BITRATE,
-                    sample_rate=STREAM_SAMPLE_RATE,
-                    channels=STREAM_CHANNELS,
-                )
-            )
-            streamer.start()
-            print(f"📡 Icecast: {streamer.config.url}")
-
-        previous_time = time.monotonic()
-
         try:
-
-            while True:
-
-                current_time = time.monotonic()
-                previous_time = playback_step(
-                    cli.session,
-                    previous_time,
-                    current_time,
+            cli.start()
+            if session.player.current is None:
+                session.play_next()
+            if STREAM_ENABLED:
+                streamer = IcecastStreamer(
+                    IcecastConfig(
+                        host=ICECAST_HOST,
+                        port=ICECAST_PORT,
+                        mount=ICECAST_MOUNT,
+                        password=ICECAST_PASSWORD,
+                        name=ICECAST_NAME,
+                        genre=ICECAST_GENRE,
+                        audio_device=STREAM_AUDIO_DEVICE,
+                        bitrate=BITRATE,
+                        sample_rate=STREAM_SAMPLE_RATE,
+                        channels=STREAM_CHANNELS,
+                    )
                 )
+                streamer.start()
+                print(f"📡 Icecast: {streamer.config.url}")
 
-                current_time = time.monotonic()
-                delta = playback_delta(
-                    previous_time,
-                    current_time,
-                )
-                previous_time = current_time
+            previous_time = time.monotonic()
 
-                cli.session.check_playback(
-                    delta=delta,
-                )
-
+            while session.radio.running and not stop_file.exists():
+                if streamer is not None and not streamer.running:
+                    raise SystemExit("FFmpeg stopped. Check Icecast and capture device.")
+                previous_time = playback_step(session, previous_time, time.monotonic())
+                if not session.radio.running:
+                    break
                 state = cli.session.state
 
                 track = cli.session.current_track
@@ -585,6 +578,8 @@ def main():
             print()
             print("Stopping radio...")
 
+        finally:
+            stop_file.unlink(missing_ok=True)
             if streamer is not None:
                 streamer.stop()
             cli.stop()

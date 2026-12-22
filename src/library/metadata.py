@@ -43,11 +43,17 @@ class MetadataReader:
 
             for name in names:
 
-                if name in tags:
+                try:
+                    present = name in tags
+                except ValueError:  # MP4 keys are illegal in Vorbis comments
+                    continue
+                if present:
 
                     value = tags[name]
 
                     if isinstance(value, list):
+                        if not value:
+                            continue
                         return str(value[0])
 
                     return str(value)
@@ -65,6 +71,8 @@ class MetadataReader:
 
         try:
             root_index = parts.index("TestLibrary")
+            if len(parts) <= root_index + 2:
+                raise ValueError
             track.artist = parts[root_index + 1]
 
         except ValueError:
