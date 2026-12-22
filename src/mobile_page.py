@@ -153,7 +153,7 @@ document.querySelectorAll('i').forEach(e=>e.outerHTML=icon(e.dataset.i))
 for(const k in paths)if($(k))$(k).insertAdjacentHTML('afterbegin',icon(k))
 const token=location.hash.slice(1)||sessionStorage.arKey||localStorage.arSavedKey
 if(token){sessionStorage.arKey=token;history.replaceState(null,'','/')}
-let data={},favorites=JSON.parse(localStorage.arFav||'{}'),timer,stream,loading=false
+let data={},favorites={},favVersion='',favBusy=false,timer,stream,loading=false
 function note(t){$('msg').textContent=t;clearTimeout(timer);timer=setTimeout(()=>$('msg').textContent='',4500)}
 async function api(url,method='GET'){
  const r=await fetch(url,{method,headers:{Authorization:'Bearer '+token}})
@@ -187,7 +187,21 @@ async function art(box,id){
  }catch{}
 }
 const clock=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0')
+async function refreshFavorites(){
+ if(favBusy)return
+ favBusy=true
+ try{
+  const result=await(await api('/favorites')).json()
+  favorites=Object.fromEntries(result.songs.map(t=>[t.id,t]))
+  favVersion=result.version
+  $('heart').classList.toggle('active',!!favorites[data.current?.id])
+  const box=$('favoriteRows')
+  if(box&&panel.open)items(result.songs,box)
+ }catch(e){note(e.message)}finally{favBusy=false}
+}
 function render(d){
+ if(d.favorites_version&&favVersion!==d.favorites_version)refreshFavorites()
+ if(d.save_error&&!data.save_error)note('Не удалось сохранить очередь на диск')
  const t=d.current||{},u=d.queue[0]||{},p=Math.max(0,d.position||0),n=t.duration||0
  stream='http://'+location.hostname+d.stream
  $('station').textContent=d.station||'ArtistRadio'
@@ -232,10 +246,13 @@ $('next').onclick=async()=>{
  try{await api('/next','POST');note('Команда отправлена')}catch(e){note(e.message)}
 }
 $('output').onclick=()=>audio.webkitShowPlaybackTargetPicker?audio.webkitShowPlaybackTargetPicker():note('Выбери аудиовыход на устройстве')
-$('heart').onclick=()=>{
- const t=data.current
- if(favorites[t.id])delete favorites[t.id];else favorites[t.id]=t
- localStorage.arFav=JSON.stringify(favorites);render(data)
+$('heart').onclick=async()=>{
+ const id=data.current?.id
+ if(!id||favBusy)return
+ try{
+  await api('/favorite?id='+id+(favorites[id]?'&remove=1':''),'POST')
+  await refreshFavorites()
+ }catch(e){note(e.message)}
 }
 function show(title){
  panel.classList.toggle('directory',title==='Станции'||title==='Медиатека')
@@ -329,7 +346,28 @@ $('past').onclick=async()=>{
  catch(e){$('list').textContent=e.message}
 }
 $('more').onclick=()=>{
- show('Избранное');items(Object.values(favorites))
+ show('Избранное')
+ const rows=make('div','');rows.id='favoriteRows';$('list').append(rows)
+ items(Object.values(favorites),rows);refreshFavorites()
+ const legacy=Object.keys(JSON.parse(localStorage.arFav||'{}')).filter(k=>/^[a-f0-9]{24}$/.test(k))
+ if(legacy.length){
+  const migrate=make('button','active','Перенести избранное с этого устройства')
+  migrate.onclick=async()=>{
+   try{
+    migrate.disabled=true
+    const saved=JSON.parse(localStorage.arFav||'{}')
+    let copied=0
+    for(let i=0;i<legacy.length;i+=50){
+     const result=await api('/favorite?'+legacy.slice(i,i+50).map(id=>'id='+id).join('&'),'POST')
+     for(const id of await result.json()){delete saved[id];copied++}
+    }
+    localStorage.arFav=JSON.stringify(saved)
+    migrate.textContent='Перенесено: '+copied+' из '+legacy.length
+    await refreshFavorites()
+   }catch(e){migrate.textContent=e.message}
+  }
+  $('list').prepend(migrate)
+ }
  if(!data.live||!token)return
  const save=document.createElement('button')
  const refresh=()=>save.textContent=localStorage.arSavedKey===token?'Забыть доступ на этом устройстве':'Запомнить доступ на этом устройстве'
