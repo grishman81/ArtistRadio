@@ -79,8 +79,20 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(s.fields[1].get(),"Foreign")
                 self.assertEqual(len(s.artists["Foreign"]),2)
 
+                from tkinter import ttk
                 for name in ("Станции","Медиатека","Избранное","История","Очередь","Эфир"):
                     d.view(name)
+                    root.update_idletasks()
+                    self.assertEqual(d.section,name)
+                    self.assertEqual(bool(d.home.winfo_ismapped()),name=="Эфир")
+                    if name!="Эфир":
+                        self.assertEqual(d.popup.winfo_toplevel(),root)
+                        tree=next(w for w in d.popup.winfo_children() if isinstance(w,ttk.Treeview))
+                        if name=="Медиатека":
+                            self.assertEqual(len(tree.get_children()),1)
+                            self.assertIn("Foreign",tree.item("0")["values"][0])
+                        elif name=="Станции":
+                            self.assertEqual(tree.item("0")["values"][0],"Foreign")
                 d.settings()
                 root.update_idletasks()
                 self.assertTrue(s.settings_window.winfo_viewable())
