@@ -5,6 +5,7 @@ from functools import lru_cache
 import ipaddress
 import json
 import secrets
+import sqlite3
 import threading
 import time
 from collections import deque
@@ -25,7 +26,7 @@ def info(track):
 
 
 class Mobile:
-    def __init__(self, host, root, artists, artist, port, mount, skip, web_port=8788, *, token=None):
+    def __init__(self, host, root, artists, artist, port, mount, skip, web_port=8788, *, token=None, database=None):
         address = ipaddress.IPv4Address(host)
         if not address.is_private or address.is_unspecified or address.is_multicast:
             raise ValueError("Укажи локальный IPv4 компьютера")
@@ -37,7 +38,11 @@ class Mobile:
         self.stations = {key(group[0]): name for name, group in
                          sorted(artists.items(), key=lambda pair: pair[0].casefold()) if group}
         self.active = key(artists[artist][0]) if artists.get(artist) else None
-        self.requests = deque()
+        self.database = database
+        self.save_error = False
+        self.favorites = dict.fromkeys(database.get("favorites") if database else [])
+        self.fav_version = secrets.token_hex(8)
+        self.requests = deque(k for k in (database.get("queue") if database else []) if k in self.tracks)
         self.immediate = None
         self.inflight = None
         self.failed_requests = 0
@@ -101,6 +106,36 @@ class Mobile:
             chunk = [dict(info(t), album_id=self.album_ids[id(t)]) for t in chunk]
         return dict(kind=kind, total=len(rows), rows=chunk)
 
+    def persist_queue(self):
+        if self.database:
+            ids = [k for k in (self.inflight, self.immediate) if k] + list(self.requests)
+            try:
+                self.database.put("queue", ids)
+                self.save_error = False
+            except sqlite3.Error:
+                self.save_error = True
+
+    def favorite(self, ids, remove):
+        with self.lock:
+            if self.closed:
+                return 409
+            updated = self.favorites.copy()
+            for uid in ids:
+                if uid not in self.tracks:
+                    continue
+                if remove:
+                    updated.pop(uid, None)
+                else:
+                    updated[uid] = None
+            if self.database:
+                try:
+                    self.database.put("favorites", updated)
+                except sqlite3.Error:
+                    return 503
+            self.favorites = updated
+            self.fav_version = secrets.token_hex(8)
+            return 200
+
     def request_track(self, track_id, now):
         with self.lock:
             if track_id not in self.tracks:
@@ -120,6 +155,7 @@ class Mobile:
                 if len(self.requests) >= 100:
                     return 429
                 self.requests.append(track_id)
+            self.persist_queue()
             return 202
 
     def queue_version(self):
@@ -140,6 +176,7 @@ class Mobile:
                 if len(self.requests) + len(additions) > 100:
                     return 429, {}
                 self.requests.extend(additions)
+                self.persist_queue()
                 return 200, {"added": len(additions)}
             if arg("version") != self.queue_version():
                 return 412, {}
@@ -158,6 +195,7 @@ class Mobile:
                 self.requests.insert(pos, item)
             else:
                 return 400, {}
+            self.persist_queue()
             return 200, {}
 
     def take_track(self):
@@ -177,6 +215,7 @@ class Mobile:
         with self.lock:
             self.inflight = None
             self.failed_requests += 1
+            self.persist_queue()
 
     def snapshot(self):
         with self.lock:
@@ -187,9 +226,31 @@ class Mobile:
                 auto = []
             return dict(self.state, queue=queue + auto, live=self.live(),
                         active=self.active, pending=self.pending, switch_error=self.switch_error,
+                        favorites_version=self.fav_version, save_error=self.save_error,
                         failed_requests=self.failed_requests, version=self.queue_version())
 
     def _thumbnail(self, station, album=False):
+        if not self.database:
+            return self._render_thumb(station, album)
+        group = self.albums[station] if album else self.artists[self.stations[station]]
+        def produce():
+            return self._render_thumb(station, album)
+        try:
+            stamp = []
+            for t in group:
+                stamp.append((t.size, t.modified))
+            folders = list(dict.fromkeys(t.path.parent for t in group))[:3]
+            for folder in folders + [folders[0].parent]:
+                for name in ("artist.jpg","artist.png","cover.jpg","folder.jpg","front.jpg","cover.png","folder.png"):
+                    path = folder / name
+                    if path.is_file():
+                        stamp.append((name,path.stat().st_mtime_ns))
+            signature = hashlib.sha256(repr(stamp).encode()).hexdigest()
+            return self.database.picture(("album:" if album else "artist:")+station, signature, produce)
+        except (sqlite3.Error, OSError):
+            return produce()
+
+    def _render_thumb(self, station, album=False):
         from PIL import Image, ImageOps
         group = self.albums[station] if album else self.artists[self.stations[station]]
         root = self.root.resolve()
@@ -246,7 +307,9 @@ class Mobile:
                 self.active = switched
                 self.state["station"] = self.stations[switched] + " Radio"
                 self.pending = None
-            self.inflight = None
+            if self.inflight is not None:
+                self.inflight = None
+                self.persist_queue()
             self.rate = rate
             self.frames = -max(0, tail-head)
             self.fade_end = min(tail, head)
@@ -268,6 +331,7 @@ class Mobile:
     def close(self):
         with self.lock:
             self.closed = True
+            self.persist_queue()
         self.server.shutdown()
         self.server.server_close()
 
@@ -324,6 +388,13 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if not self.authorized():
             return self.send(403)
+        if url.path == "/favorite":
+            query = parse_qs(url.query)
+            ids = query.get("id", [])[:50]
+            player = self.server.player
+            matched = [uid for uid in ids if uid in player.tracks]
+            code = player.favorite(matched, query.get("remove")==["1"])
+            return self.send(code, json.dumps(matched).encode())
         if url.path in ("/album", "/remove", "/move", "/clear"):
             code, result = self.server.player.edit_queue(url.path, parse_qs(url.query))
             return self.send(code, json.dumps(result).encode())
@@ -360,6 +431,11 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(url.query)
         if url.path == "/status":
             result = p.snapshot()
+        elif url.path == "/favorites":
+            with p.lock:
+                keys = list(p.favorites)
+                version = p.fav_version
+            result = dict(version=version, songs=[info(p.tracks[k]) for k in keys if k in p.tracks])
         elif url.path == "/catalog":
             try:
                 result = p.catalog(query)
