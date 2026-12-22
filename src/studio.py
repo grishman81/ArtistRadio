@@ -1,5 +1,6 @@
 """Desktop controls for direct streaming to a local Icecast server."""
 import queue
+import re
 import shutil
 import threading
 import tkinter as tk
@@ -12,7 +13,7 @@ from src.streaming.direct import broadcast
 from src.mobile import Mobile
 from src.studio_access import (forget_password, load_password, qr_matrix,
                                save_password, secret_file)
-from src.studio_settings import FIELDS, player_token, read_settings, save_settings
+from src.studio_settings import FIELDS, player_token, read_settings, save_settings, profile, write_atomic
 
 
 class Studio:
@@ -81,6 +82,26 @@ class Studio:
         self.host = ttk.Entry(panel)
         self.host.insert(0, self.settings.get("host", "127.0.0.1"))
         self.host.grid(row=11, column=1, sticky="ew", padx=10, pady=8)
+        self.roles = {"Гость": "guest", "Друг": "friend", "Администратор": "admin"}
+        self.count = tk.StringVar(value="Слушают: 0")
+        ttk.Label(panel, textvariable=self.count).grid(row=0, column=2)
+        self.access = ttk.Combobox(panel, state="readonly", values=list(self.roles), width=20)
+        self.access.current(0)
+        self.access.grid(row=14, column=1, sticky="ew", padx=10, pady=5)
+        ttk.Label(panel, text="Права ссылки").grid(row=14, column=0, sticky="w")
+        self.access.bind("<<ComboboxSelected>>", self.update_link)
+        self.public = tk.BooleanVar(value=False)
+        ttk.Checkbutton(panel, text="HTTPS", variable=self.public,
+                        command=self.update_link).grid(row=14, column=2)
+        ttk.Label(panel, text="Домен HTTPS").grid(row=15, column=0, sticky="w")
+        self.domain = tk.StringVar()
+        try:
+            self.domain.set((profile() / "domain.txt").read_text(encoding="utf-8").strip())
+        except (OSError, UnicodeError):
+            pass
+        ttk.Entry(panel, textvariable=self.domain).grid(row=15, column=1, columnspan=2,
+                                                       sticky="ew", padx=10, pady=5)
+        self.domain.trace_add("write", self.update_link)
         self.link = tk.StringVar()
         ttk.Entry(panel, textvariable=self.link, state="readonly").grid(
             row=12, columnspan=2, sticky="ew")
@@ -133,21 +154,50 @@ class Studio:
             self.qr_window.destroy()
             self.qr_window = None
 
+    def selected_url(self):
+        if not self.mobile:
+            return ""
+        role = self.roles[self.access.get()]
+        base = self.mobile.url.partition("#")[0]
+        if self.public.get():
+            host = self.domain.get().strip().lower()
+            if not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}",host):
+                return ""
+            base = "https://" + host + "/"
+        return base + "#" + self.mobile.roles[role]
+
+    def update_link(self, *_):
+        self.close_qr()
+        if self.mobile:
+            url = self.selected_url()
+            self.link.set(url.partition("#")[0]+"#••••••••" if url else "Введи домен без https://")
+
+    def remember_domain(self):
+        if self.public.get():
+            try:
+                write_atomic(profile() / "domain.txt", self.domain.get().strip().lower())
+            except OSError:
+                self.saved.set("Не удалось сохранить домен")
+
     def show_qr(self):
         if not self.mobile:
             return
-        if self.mobile.url.startswith("http://127."):
+        url = self.selected_url()
+        if not url:
+            return
+        self.remember_domain()
+        if url.startswith("http://127."):
             messagebox.showinfo("QR-код", "Укажи IP сервера в домашней сети вместо 127.0.0.1.",
                                 parent=self.window)
             return
         try:
-            rows = qr_matrix(self.mobile.url)
+            rows = qr_matrix(url)
         except Exception:
             self.saved.set("QR-код недоступен. Используй «Копировать».")
             return
         self.close_qr()
         dialog = self.qr_window = tk.Toplevel(self.window)
-        dialog.title("ArtistRadio • Подключить телефон")
+        dialog.title("ArtistRadio • " + self.access.get())
         dialog.transient(self.window)
         dialog.protocol("WM_DELETE_WINDOW", self.close_qr)
         scale = max(4, min(9, (dialog.winfo_screenheight()-180)//(len(rows)+8)))
@@ -159,7 +209,7 @@ class Studio:
                 if dark:
                     canvas.create_rectangle(x*scale, y*scale, (x+1)*scale, (y+1)*scale,
                                             fill="black", outline="")
-        ttk.Label(dialog, text="Сканируй камерой iPhone в домашнем Wi-Fi.\nКод даёт управление эфиром. Не публикуй его.",
+        ttk.Label(dialog, text="Сканируй камерой iPhone в домашнем Wi-Fi.\nНе публикуй код доступа.",
                   justify="center").pack(pady=(0, 12))
         ttk.Button(dialog, text="Закрыть", command=self.close_qr).pack(pady=(0, 12))
         dialog.after(60000, self.close_qr)
@@ -174,20 +224,23 @@ class Studio:
 
     def rotate_link(self):
         if self.busy or not messagebox.askyesno(
-                "Сменить ссылку", "Старая ссылка перестанет работать. Продолжить?",
+                "Сменить ссылку", f"Заменить ссылку для роли «{self.access.get()}»?",
                 parent=self.window):
             return
         try:
-            player_token(rotate=True)
+            player_token(rotate=True, role=self.roles[self.access.get()])
             self.link.set("")
             self.saved.set("Ключ заменён. Скопируй новую ссылку после запуска эфира.")
         except OSError as exc:
             self.saved.set(f"Не удалось заменить ключ: {exc}")
 
     def copy_link(self):
-        if self.mobile:
+        url = self.selected_url()
+        if url:
+            self.remember_domain()
             self.window.clipboard_clear()
-            self.window.clipboard_append(self.mobile.url)
+            self.window.clipboard_append(url)
+            self.saved.set("Ссылка скопирована • " + self.access.get())
 
     def choose(self):
         path = filedialog.askdirectory()
@@ -260,9 +313,10 @@ class Studio:
         self.link.set("")
         if host:
             try:
+                keys = {role: player_token(role=role) for role in self.roles.values()}
                 self.mobile = Mobile(host, self.root, self.artists, artist, port, mount, self.skip,
-                                     token=player_token(), database=self.database)
-                self.link.set(self.mobile.url.partition("#")[0] + "#••••••••")
+                                     token=keys["admin"], roles=keys, database=self.database)
+                self.update_link()
             except (OSError, ValueError) as exc:
                 self.mobile = None
                 self.link.set(f"Веб-плеер недоступен: {exc}")
@@ -276,6 +330,8 @@ class Studio:
         if self.mobile:
             with self.mobile.lock:
                 artist = self.mobile.stations.get(self.mobile.active)
+                count = self.mobile.listeners
+            self.count.set(f"Слушают: {count}")
             if artist and self.fields[1].get() != artist:
                 self.fields[1].set(artist)
                 self.remember()
@@ -294,6 +350,7 @@ class Studio:
                 self.close_qr()
                 if self.mobile:
                     self.mobile.close()
+                    self.count.set("Слушают: 0")
                     self.mobile = None
                 self.link.set("")
                 self.controls(False)
