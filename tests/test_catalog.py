@@ -35,7 +35,7 @@ class CatalogTests(unittest.TestCase):
 
     def call(self, path, auth=True):
         client = HTTPConnection(*self.p.server.server_address, timeout=3)
-        method = "POST" if path.startswith(("/enqueue", "/play", "/album?", "/remove", "/clear", "/move")) else "GET"
+        method = "POST" if path.startswith(("/enqueue", "/play", "/album?", "/enqueue-folder?", "/remove", "/clear", "/move")) else "GET"
         try:
             headers = {"Authorization":"Bearer "+self.p.token} if auth else {}
             client.request(method, path, headers=headers)
@@ -123,3 +123,56 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(self.p.take_track(),self.songs[2])
         self.assertEqual(self.call("/clear?version="+self.get("/status")["version"])[0],200)
         self.assertEqual([r["id"] for r in self.get("/status")["queue"]],[ids[2],key(self.a)])
+
+    def test_real_folder_hierarchy(self):
+        from src.mobile import FolderCatalog
+        from pathlib import PureWindowsPath
+        root = PureWindowsPath(r"D:\Share\Music")
+        paths = ["Зарубежные/Мой сборник/10.mp3",
+                 "Зарубежные/Мой сборник/2.mp3",
+                 "Зарубежные/Мой сборник/CD 2/2.mp3",
+                 "Зарубежные/Michael Jackson/Dangerous/01 Jam.mp3",
+                 "Русские/Мой сборник/2.mp3",
+                 "single.mp3"]
+        tracks = [Track(path=root/path,artist="Unique "+str(i),album="Same",
+                        title="Song "+str(i),duration=20) for i,path in enumerate(paths)]
+        outsider = Track(path=PureWindowsPath(r"C:\other.mp3"),artist="Outside")
+        f = FolderCatalog(root, tracks+[outsider,tracks[0]])
+        top = f.children()
+        self.assertEqual([r.get("name", r.get("filename")) for r in top],
+                         ["Зарубежные","Русские","single.mp3"])
+        foreign = f.children(top[0]["id"])
+        mix = next(r for r in foreign if r["name"]=="Мой сборник")
+        rows = f.children(mix["id"])
+        self.assertEqual([r.get("name",r.get("filename")) for r in rows],
+                         ["CD 2","2.mp3","10.mp3"])
+        self.assertEqual([t.title for t in f.direct_tracks(mix["id"])],["Song 1","Song 0"])
+        self.assertEqual(f.children(rows[0]["id"])[0]["title"],"Song 2")
+        self.assertEqual(len(f.children(term="мой сборник 2.mp3")),3)
+        self.assertNotIn("D:",json.dumps(rows,ensure_ascii=False))
+        self.assertNotIn("Share",json.dumps(rows,ensure_ascii=False))
+        with self.assertRaises(KeyError):
+            f.page({"folder":["../../.."]})
+
+    def test_folder_http_and_queue(self):
+        self.assertEqual(self.call("/folders", False)[0],403)
+        folders=self.get("/folders")
+        self.assertEqual(folders["total"],16)
+        self.assertEqual(folders["rows"][0]["filename"],"1.wav")
+        self.assertEqual(folders["rows"][1]["filename"],"2.wav")
+        self.assertEqual(self.call("/folders?folder=unknown")[0],404)
+        self.assertEqual(self.call("/folders?page=abc")[0],400)
+        self.assertEqual(self.get("/folders?q="+quote("песня 11"))["total"],1)
+        self.p.begin(self.a,self.a,0,1,RATE)
+        self.assertEqual(self.call("/enqueue-folder?id=root", False)[0],403)
+        self.assertEqual(json.loads(self.call("/enqueue-folder?id=root")[1])["added"],16)
+        self.assertEqual(json.loads(self.call("/enqueue-folder?id=root")[1])["added"],0)
+        self.assertEqual(self.get("/status")["queue"][0]["title"],"Песня 1")
+
+    def test_folder_pagination(self):
+        from src.mobile import FolderCatalog
+        tracks=[Track(path=self.root/("Song "+str(n)+".wav")) for n in range(1,132)]
+        f=FolderCatalog(self.root,tracks)
+        pages=[f.page({"page":[str(n)]}) for n in range(3)]
+        self.assertEqual([len(p["rows"]) for p in pages],[60,60,11])
+        self.assertEqual(len({t["id"] for page in pages for t in page["rows"]}),131)
