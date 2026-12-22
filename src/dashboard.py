@@ -170,7 +170,7 @@ class Dashboard:
         self.s=studio
         root=self.root=studio.window
         root.geometry(f"{min(1440,root.winfo_screenwidth()-40)}x{min(900,root.winfo_screenheight()-90)}")
-        root.minsize(1000,620)
+        root.minsize(1120,720)
         root.after_idle(lambda:dark_caption(root))
         self.last_image=self.ready=self.loading=self.photo=None
         self.values=[bind_field(f) for f in studio.fields]
@@ -277,6 +277,7 @@ class Dashboard:
         title=tk.Frame(center,bg=BG)
         title.pack(fill="x")
         self.heart=button(title,"♡",self.like)
+        self.heart.configure(width=3)
         self.heart.pack(side="right",padx=(8,0))
         self.song=label(title,"Эфир остановлен",25,FG,True)
         self.song.pack(fill="x")
