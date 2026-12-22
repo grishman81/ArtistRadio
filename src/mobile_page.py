@@ -176,6 +176,33 @@ async function api(url,method='GET',signal){
  if(!r.ok)throw Error(r.status===403?'Открой личную ссылку из окна плеера':r.status===409?'Эфир занят, повтори через пару секунд':'Нет данных ArtistRadio. Проверь запуск станции.')
  return r
 }
+// Use a self-contained square image. System artwork requests cannot attach our private header.
+function nowPlaying(track,img){
+ if(!navigator.mediaSession || !window.MediaMetadata)return
+ try{
+  const artwork=[]
+  if(img){
+   const c=document.createElement('canvas'),side=Math.min(img.naturalWidth,img.naturalHeight)
+   c.width=c.height=768
+   c.getContext('2d').drawImage(img,(img.naturalWidth-side)/2,(img.naturalHeight-side)/2,side,side,0,0,768,768)
+   artwork.push({src:c.toDataURL('image/jpeg',.9),sizes:'768x768',type:'image/jpeg'})
+  }
+  navigator.mediaSession.metadata=track.id?new MediaMetadata({title:track.title||'ArtistRadio',
+    artist:track.artist||'',album:track.album||'',artwork}):null
+ }catch{}
+}
+function syncPosition(){
+ const ms=navigator.mediaSession
+ if(!ms || !ms.setPositionState)return
+ try{
+  if(!anchor?.live || !Number.isFinite(anchor.duration) || anchor.duration<=0 || audio.paused){
+   ms.setPositionState()
+   return
+  }
+  const position=Math.min(anchor.duration,Math.max(0,anchor.start))
+  ms.setPositionState({duration:anchor.duration,position,playbackRate:1})
+ }catch{}
+}
 async function art(box,id){
  if(box.dataset.key===String(id))return
  box.dataset.key=id
@@ -189,6 +216,7 @@ async function art(box,id){
  if(box.dataset.key!==String(id)){URL.revokeObjectURL(img.src);return}
  box.append(img);requestAnimationFrame(()=>requestAnimationFrame(()=>img.style.opacity=1))
  if(box.id==='art'){
+ if(data.current?.id===id)nowPlaying(data.current,img)
  const ctx=document.createElement('canvas').getContext('2d')
  ctx.drawImage(img,0,0,1,1)
  const rgb=Array.from(ctx.getImageData(0,0,1,1).data.slice(0,3))
@@ -238,8 +266,8 @@ function render(d){
  if(d.switch_error&&d.switch_error!==data.switch_error)note('Не удалось прочитать треки. Продолжаем прежнюю станцию.')
  if(d.active!==data.active||d.pending!==data.pending)markStations(d)
  art($('art'),t.id);art(document.querySelector('.thumb'),u.id)
- if(t.id!==data.current?.id && 'mediaSession' in navigator && window.MediaMetadata)
- navigator.mediaSession.metadata=new MediaMetadata({title:t.title||'ArtistRadio',artist:t.artist||'',album:t.album||''})
+ if(t.id!==data.current?.id)nowPlaying(t)
+ syncPosition()
  data=d
 }
 function drawClock(){
@@ -255,8 +283,13 @@ function drawClock(){
   $('next').disabled=true
  }
 }
+let lastBackgroundPoll=-Infinity
 async function poll(){
- if(activePoll||document.hidden)return
+ if(activePoll)return
+ if(document.hidden){
+  if(audio.paused||performance.now()-lastBackgroundPoll<3000)return
+  lastBackgroundPoll=performance.now()
+ }
  const request=new AbortController()
  activePoll=request
  const timeout=setTimeout(()=>request.abort(),4500)
@@ -277,10 +310,24 @@ async function poll(){
 function reconnect(){
  if(activePoll)activePoll.abort()
  activePoll=null
- if(!document.hidden)poll()
+ poll()
 }
 function playing(on){$('play').innerHTML=icon(on?'pause':'play');$('play').ariaLabel=on?'Пауза на телефоне':'Слушать'}
-audio.onplaying=()=>playing(true);audio.onpause=()=>playing(false)
+function playback(on){
+ playing(on)
+ try{navigator.mediaSession.playbackState=on?'playing':'paused'}catch{}
+ syncPosition()
+ if(on)poll()
+}
+audio.onplaying=()=>playback(true);audio.onpause=()=>playback(false)
+audio.addEventListener('timeupdate',()=>{if(document.hidden)poll()})
+if(navigator.mediaSession){
+ const handlers={play:()=>{audio.src=stream;audio.play().catch(()=>playing(false))},
+                 pause:()=>audio.pause(),seekbackward:null,seekforward:null,seekto:null}
+ for(const [action,handler] of Object.entries(handlers)){
+  try{navigator.mediaSession.setActionHandler(action,handler)}catch{}
+ }
+}
 audio.onerror=()=>{playing(false);note('Поток недоступен. Проверь Icecast.')}
 $('play').onclick=()=>{
  if(!audio.paused){audio.pause();return}
