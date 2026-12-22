@@ -6,32 +6,13 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from src.library.scanner import LibraryScanner
+from src.library.metadata import MetadataReader
+from src.studio_db import StudioDB
 from src.streaming.direct import broadcast
 from src.mobile import Mobile
 from src.studio_access import (forget_password, load_password, qr_matrix,
                                save_password, secret_file)
 from src.studio_settings import FIELDS, player_token, read_settings, save_settings
-
-
-def catalog(root, stop, notify):
-    if not root.is_dir():
-        raise ValueError("Выбери папку с музыкой")
-    artists = {}
-    count = 0
-    for track in LibraryScanner(root).scan():
-        if stop.is_set():
-            return {}
-        parts = track.path.relative_to(root).parts
-        name = track.artist.strip() or (parts[0] if len(parts) > 1 else "Без исполнителя")
-        track.artist = name
-        artists.setdefault(name, []).append(track)
-        count += 1
-        if count % 100 == 0:
-            notify(f"Найдено треков: {count}")
-    if not artists:
-        raise ValueError("Нет читаемых треков в выбранной папке")
-    return artists
 
 
 class Studio:
@@ -122,6 +103,10 @@ class Studio:
         self.controls(False)
         window.protocol("WM_DELETE_WINDOW", self.close)
         window.after(100, self.poll)
+        self.database = None
+        self.summary = ""
+        if self.settings.get("folder"):
+            self.index(cached=True)
 
     def store_password(self):
         value = self.fields[4].get()
@@ -240,17 +225,30 @@ class Studio:
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def index(self):
-        self.remember()
+    def index(self, cached=False):
+        if not cached:
+            self.remember()
         self.root = Path(self.fields[0].get()).resolve()
         self.artists = {}
         self.fields[1].set("")
         self.fields[1].configure(values=())
         self.status.set("Поиск музыки…")
-        self.launch(lambda: catalog(self.root, self.stop, self.events.put))
+        def job():
+            self.database = StudioDB(self.root)
+            if cached:
+                self.summary = "Каталог из базы • Для поиска изменений нажми «Сканировать»"
+                result = self.database.load(self.stop)
+                return result or "Нажми «Сканировать» для создания каталога"
+            result = self.database.scan(MetadataReader(), self.stop, self.events.put)
+            self.summary = getattr(self.database, "summary", "")
+            return result
+        self.launch(job)
 
     def start(self):
         folder, artist, port, mount, password, rate, fade = [f.get() for f in self.fields]
+        if not self.root.is_dir():
+            self.status.set("Папка музыки недоступна. Проверь подключение диска.")
+            return
         if Path(folder).resolve() != self.root:
             self.status.set("Папка изменилась. Нажми «Сканировать».")
             return
@@ -263,7 +261,7 @@ class Studio:
         if host:
             try:
                 self.mobile = Mobile(host, self.root, self.artists, artist, port, mount, self.skip,
-                                     token=player_token())
+                                     token=player_token(), database=self.database)
                 self.link.set(self.mobile.url.partition("#")[0] + "#••••••••")
             except (OSError, ValueError) as exc:
                 self.mobile = None
@@ -285,6 +283,7 @@ class Studio:
             item = self.events.get_nowait()
             if isinstance(item, dict):
                 self.artists = item
+                self.saved.set(self.summary)
                 names = sorted(item, key=str.casefold)
                 self.fields[1].configure(values=names)
                 preferred = self.settings.get("artist")
