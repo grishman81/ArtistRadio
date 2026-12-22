@@ -17,7 +17,7 @@ FG, MUTED, RED, GREEN = "#f8f4f8", "#b8aebd", "#ff8277", "#72e0af"
 FONT = "Segoe UI"
 
 
-def rounded_image(root, fill, border=None, radius=12, size=(60,40)):
+def rounded_image(root, fill, border=None, radius=10, size=(44,28)):
     # Render at 3x for crisp antialiased corners on standard and high DPI desktops.
     w,h=size
     im=Image.new("RGBA",(w*3,h*3))
@@ -100,17 +100,19 @@ def theme(root):
         element="Studio."+name+".border"
         style.element_create(element,"image",normal,("disabled",disabled),
                              ("pressed",pressed),("active",hover),("focus",focus),
-                             border=14,sticky="nsew")
+                             border=10,sticky="nsew")
         st=name+".TButton"
         style.layout(st,[(element,{"sticky":"nsew","children":[
             ("Button.padding",{"sticky":"nsew","children":[("Button.label",{"sticky":"nsew"})]})]})])
-        style.configure(st,background=BG,foreground=ink,anchor=anchor,padding=(14,11),
+        style.configure(st,background=BG,foreground=ink,anchor=anchor,padding=(13,9),
                         font=(FONT,-14,"bold"))
         style.map(st,foreground=[("disabled","#9b909e")])
     style.configure("Horizontal.TScale",background=RED,troughcolor=WELL,
                     bordercolor=WELL,lightcolor=RED,darkcolor=RED)
     style.configure("TButton",background=WELL,padding=(12,8))
     style.map("TButton",background=[("active","#44364a")],foreground=[("disabled",MUTED)])
+    style.configure("Vertical.TScrollbar",background=WELL,troughcolor=PANEL,
+                    arrowcolor=MUTED,bordercolor=PANEL,lightcolor=WELL,darkcolor=WELL)
     style.configure("Studio.Treeview",background=PANEL,fieldbackground=PANEL,foreground=FG,
                     borderwidth=0,rowheight=34,font=(FONT,-15))
     style.map("Studio.Treeview",background=[("selected","#533442")],foreground=[("selected",FG)])
@@ -148,12 +150,10 @@ def artwork(player,track,side,width,height):
     glow=ImageOps.fit(square,(width,height)).filter(ImageFilter.GaussianBlur(max(28,side//8)))
     glow=Image.blend(Image.new("RGB",(width,height),BG),glow,.48)
     mask=Image.new("L",(width,height))
-    draw=ImageDraw.Draw(mask)
-    feather=max(18,min(64,min(width,height)//5))
-    for i in range(feather):
-        draw.rounded_rectangle((i,i,width-i-1,height-i-1),radius=max(0,24-i//3),
-                               outline=round(255*i/max(1,feather-1)))
-    draw.rectangle((feather,feather,width-feather-1,height-feather-1),fill=255)
+    feather=max(12,min(48,min(width,height)//6))
+    ImageDraw.Draw(mask).rounded_rectangle((feather,feather,width-feather-1,height-feather-1),
+                                           radius=24,fill=255)
+    mask=mask.filter(ImageFilter.GaussianBlur(feather//2))
     out=Image.composite(glow,Image.new("RGB",(width,height),BG),mask)
     shadow=Image.new("L",(width,height))
     x,y=(width-side)//2,(height-side)//2
@@ -205,7 +205,7 @@ class Dashboard:
             b.configure(style="Selected.TButton" if title=="Эфир" else "Navigation.TButton")
             b.pack(fill="x",pady=3)
             self.nav[title]=b
-        button(sidebar,"⚙   Настройки",self.settings).pack(side="bottom",fill="x")
+        button(sidebar,"Настройки",self.settings).pack(side="bottom",fill="x")
         self.scan=button(sidebar,"↻   Сканировать",lambda: None if studio.busy else studio.index())
         self.scan.pack(side="bottom",fill="x",pady=8)
         area=tk.Frame(self.main,bg=BG,padx=24,pady=16)
@@ -286,7 +286,7 @@ class Dashboard:
         self.graph.pack(fill="x",pady=(13,9))
         act=tk.Frame(center,bg=BG)
         act.pack(fill="x")
-        self.next=button(act,"▶▶   Следующий",self.skip)
+        self.next=button(act,"Следующий  ›",self.skip)
         self.next.pack(side="right",padx=(10,0))
         self.play=button(act,"▶   Начать эфир",self.toggle,True)
         self.play.pack(fill="x")
@@ -417,7 +417,7 @@ class Dashboard:
                 following.configure(state="normal" if offset+500<total else "disabled")
                 data=data[offset:offset+500]
                 for row in data:
-                    name="📁  "+row["name"] if row["kind"]=="folder" else "♫  "+row["filename"]
+                    name="▸  "+row["name"] if row["kind"]=="folder" else "♫  "+row["filename"]
                     details="Папка" if row["kind"]=="folder" else (row.get("location","") if term else row.get("artist",""))
                     add_row(row,name,details)
                 note.configure(text=msg or (f"Элементов: {total}  ·  {offset+1}–{offset+len(rows)}" if total else "Нет музыкальных файлов"))
