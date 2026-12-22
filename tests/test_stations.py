@@ -136,3 +136,70 @@ class StationsTest(unittest.TestCase):
                     reader.join(5)
         self.assertFalse(errors, errors)
         self.assertFalse(worker.is_alive())
+
+
+class FolderStationsTests(unittest.TestCase):
+    def test_grouping_by_disk_layout(self):
+        from pathlib import PureWindowsPath
+        from src.mobile import group_stations, station_title
+        root = PureWindowsPath(r"D:\Share\Music")
+        paths = ["Зарубежные/Michael Jackson/Dangerous/01 Jam.mp3",
+                 "Зарубежные/Michael Jackson/Bad/Disc 1/01 Bad.flac",
+                 "Зарубежные/90er - 100 Hits (2023)/01 Song.mp3",
+                 "Зарубежные/90er - 100 Hits (2023)/02 Song.mp3",
+                 "Русские/90er - 100 Hits (2023)/01 Song.mp3",
+                 "Зарубежные/Loose.mp3",
+                 "Root.mp3"]
+        tracks = [Track(path=root/file, artist="Tag Artist "+str(i), album="Album "+str(i),
+                        title="Song "+str(i)) for i,file in enumerate(paths)]
+        grouped = group_stations(root,tracks+[tracks[0]])
+        self.assertEqual(len(grouped),5)
+        self.assertEqual(sum(map(len,grouped.values())),7)
+        self.assertEqual(len(grouped["Зарубежные / Michael Jackson"]),2)
+        mix = grouped["Зарубежные / 90er - 100 Hits (2023)"]
+        self.assertEqual([t.artist for t in mix],["Tag Artist 2","Tag Artist 3"])
+        self.assertEqual(station_title(grouped,"Русские / 90er - 100 Hits (2023)"),"90er - 100 Hits (2023)")
+        selected = group_stations(root/"Зарубежные",tracks)
+        self.assertEqual(len(selected),3)
+        self.assertEqual(len(selected["Michael Jackson"]),2)
+        self.assertEqual(len(selected["90er - 100 Hits (2023)"]),2)
+        self.assertEqual(len(group_stations(root,tracks,"1")["Зарубежные"]),5)
+        self.assertEqual(len(group_stations(root/"Зарубежные",tracks,"2")["Michael Jackson / Bad"]),1)
+
+    def test_station_api_with_folder_groups(self):
+        from src.mobile import group_stations
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/"Music"
+            one=root/"Foreign"/"Hits"
+            two=root/"Russian"/"Hits"
+            for folder in (one,two):
+                (folder/"Disc 1").mkdir(parents=True)
+            a=Track(path=one/"Disc 1"/"01.wav",artist="A",album="Mix",title="First",duration=8)
+            b=Track(path=one/"Disc 1"/"02.wav",artist="B",album="Mix",title="Second",duration=8)
+            c=Track(path=two/"Disc 1"/"01.wav",artist="C",album="Mix",title="Third",duration=8)
+            Image.new("RGB",(150,150),"blue").save(one/"folder.jpg")
+            groups=group_stations(root,[b,c,a])
+            skip=threading.Event()
+            player=Mobile("127.0.0.1",root,groups,"Foreign / Hits",8000,"/radio",skip,web_port=0)
+            try:
+                rows=player.station_list()
+                self.assertEqual([(r["name"],r["category"],r["count"]) for r in rows],
+                                 [("Hits","Foreign",2),("Hits","Russian",1)])
+                self.assertNotEqual(rows[0]["id"],rows[1]["id"])
+                self.assertEqual(player.active,rows[0]["id"])
+                self.assertEqual(player.snapshot()["station"],"Hits Radio")
+                self.assertEqual(len(player.folder_catalog.children(term="Second")),1)
+                thumb=player.thumbnail(rows[0]["id"])
+                self.assertIsNotNone(thumb)
+                player.begin(a,b,0,1,44100)
+                self.assertEqual(player.snapshot()["current"]["artist"],"A")
+                with player.lock:
+                    player.pending=rows[1]["id"]
+                    skip.set()
+                target,tracks=player.requested_station()
+                self.assertEqual((target,tracks),(rows[1]["id"],[c]))
+                player.begin(c,c,0,1,44100,target)
+                self.assertEqual(player.active,rows[1]["id"])
+                self.assertEqual(player.snapshot()["current"]["artist"],"C")
+            finally:
+                player.close()
