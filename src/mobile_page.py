@@ -177,7 +177,9 @@ async function api(url,method='GET',signal){
  return r
 }
 // Use a self-contained square image. System artwork requests cannot attach our private header.
+let holdCard=false
 function nowPlaying(track,img){
+ if(holdCard)return
  if(!navigator.mediaSession || !window.MediaMetadata)return
  try{
   const artwork=[]
@@ -195,7 +197,8 @@ function syncPosition(){
  const ms=navigator.mediaSession
  if(!ms || !ms.setPositionState)return
  try{
-  if(!anchor?.live || !Number.isFinite(anchor.duration) || anchor.duration<=0 || audio.paused){
+  if(holdCard || audio.paused)return
+  if(!anchor?.live || !Number.isFinite(anchor.duration) || anchor.duration<=0){
    ms.setPositionState()
    return
   }
@@ -211,7 +214,7 @@ async function art(box,id){
  if(!id)return
  try{
  const blob=await (await api('/cover?id='+id)).blob()
- const img=new Image();img.src=URL.createObjectURL(blob);img.style.opacity=0
+ const img=new Image();img.dataset.track=id;img.src=URL.createObjectURL(blob);img.style.opacity=0
  await img.decode()
  if(box.dataset.key!==String(id)){URL.revokeObjectURL(img.src);return}
  box.append(img);requestAnimationFrame(()=>requestAnimationFrame(()=>img.style.opacity=1))
@@ -314,25 +317,43 @@ function reconnect(){
 }
 function playing(on){$('play').innerHTML=icon(on?'pause':'play');$('play').ariaLabel=on?'Пауза на телефоне':'Слушать'}
 function playback(on){
+ // Pause is local. Keep the last metadata and timing, even if the live station moves on.
+ holdCard=!on
  playing(on)
  try{navigator.mediaSession.playbackState=on?'playing':'paused'}catch{}
  syncPosition()
- if(on)poll()
+ if(on){
+  const t=data.current||{},box=$('art')
+  const img=Array.from(box.querySelectorAll('img')).pop()
+  nowPlaying(t,img?.dataset.track===t.id?img:undefined)
+  poll()
+ }
 }
-audio.onplaying=()=>playback(true);audio.onpause=()=>playback(false)
+function playLive(){
+ if(!stream || !audio.paused && !audio.error && !audio.ended)return
+ try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}
+ // Rejoin the live point on an explicit Play, never while paused.
+ audio.src=stream
+ audio.play().catch(()=>{if(audio.paused)playback(false);note('Не удалось запустить поток')})
+}
+function pauseLocal(){
+ audio.pause()
+ playback(false)
+}
+audio.onplaying=()=>{if(!audio.paused)playback(true)}
+audio.onpause=()=>{if(audio.paused&&!holdCard)playback(false)}
 audio.addEventListener('timeupdate',()=>{if(document.hidden)poll()})
 if(navigator.mediaSession){
- const handlers={play:()=>{audio.src=stream;audio.play().catch(()=>playing(false))},
-                 pause:()=>audio.pause(),seekbackward:null,seekforward:null,seekto:null}
+ const handlers={play:playLive,
+                 pause:pauseLocal,seekbackward:null,seekforward:null,seekto:null}
  for(const [action,handler] of Object.entries(handlers)){
   try{navigator.mediaSession.setActionHandler(action,handler)}catch{}
  }
 }
 audio.onerror=()=>{playing(false);note('Поток недоступен. Проверь Icecast.')}
 $('play').onclick=()=>{
- if(!audio.paused){audio.pause();return}
- audio.src=stream
- audio.play().catch(()=>note('Не удалось запустить поток'))
+ if(!audio.paused&&!audio.error&&!audio.ended)pauseLocal()
+ else playLive()
 }
 $('next').onclick=async()=>{
  if(!confirm('Переключить трек для всех слушателей?'))return
