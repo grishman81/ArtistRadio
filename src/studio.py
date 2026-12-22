@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 from src.library.metadata import MetadataReader
 from src.studio_db import StudioDB
 from src.streaming.direct import broadcast
-from src.mobile import Mobile
+from src.mobile import Mobile, group_stations, station_title
 from src.dashboard import Dashboard, Monitor, theme
 from src.studio_access import (forget_password, load_password, qr_matrix,
                                save_password, secret_file)
@@ -36,6 +36,7 @@ class Studio:
         self.stop = threading.Event()
         self.skip = threading.Event()
         self.artists = {}
+        self.tag_groups = {}
         self.busy = self.closing = False
         self.settings = read_settings()
         self.fields = []
@@ -44,7 +45,7 @@ class Studio:
             row=0, columnspan=3, sticky="w", pady=(0, 12))
         for i, (name, value, options) in enumerate([
             ("Папка музыки", r"D:\TestLibrary", None),
-            ("Исполнитель", "", ()),
+            ("Станция", "", ()),
             ("Порт Icecast", "8000", None),
             ("Точка вещания", "/artist-radio.mp3", None),
             ("Пароль source", "", None),
@@ -110,6 +111,16 @@ class Studio:
         ttk.Entry(panel, textvariable=self.domain).grid(row=15, column=1, columnspan=2,
                                                        sticky="ew", padx=10, pady=5)
         self.domain.trace_add("write", self.update_link)
+        self.station_modes = {"Авто (Music → категории)": "auto",
+                              "Папки первого уровня": "1",
+                              "Папки второго уровня": "2"}
+        ttk.Label(panel,text="Папки станций").grid(row=16,column=0,sticky="w")
+        self.station_mode = ttk.Combobox(panel,state="readonly",values=list(self.station_modes),width=30)
+        current_mode = self.settings.get("station_mode","auto")
+        self.station_mode.set(next((label for label,mode in self.station_modes.items() if mode==current_mode),
+                                   next(iter(self.station_modes))))
+        self.station_mode.grid(row=16,column=1,columnspan=2,sticky="ew",padx=10,pady=5)
+        self.station_mode.bind("<<ComboboxSelected>>",self.change_station_mode)
         self.link = tk.StringVar()
         ttk.Entry(panel, textvariable=self.link, state="readonly").grid(
             row=12, columnspan=2, sticky="ew")
@@ -226,7 +237,8 @@ class Studio:
     def remember(self):
         try:
             self.settings = save_settings([field.get() for field in self.fields],
-                                          self.host.get(), self.settings.get("artist", ""))
+                                          self.host.get(), self.settings.get("artist", ""),
+                                          station_mode=self.station_modes[self.station_mode.get()])
             self.saved.set("Настройки сохранены" + (" • Пароль в Windows" if secret_file().exists() else ""))
         except OSError as exc:
             self.saved.set(f"Не удалось сохранить настройки: {exc}")
@@ -262,7 +274,7 @@ class Studio:
         self.busy = busy
         self.qr_button.state(["!disabled" if live and self.mobile else "disabled"])
         self.password_menu.state(["disabled" if busy else "!disabled"])
-        for widget in [self.rotate, self.host, self.browse, self.scan, *self.fields]:
+        for widget in [self.rotate, self.host, self.browse, self.scan, self.station_mode, *self.fields]:
             widget.state(["disabled" if busy else "!disabled"])
         self.play.state(["disabled" if busy or not self.artists else "!disabled"])
         self.next.state(["!disabled" if live else "disabled"])
@@ -293,6 +305,7 @@ class Studio:
             self.remember()
         self.root = Path(self.fields[0].get()).resolve()
         self.artists = {}
+        self.tag_groups = {}
         self.fields[1].set("")
         self.fields[1].configure(values=())
         self.status.set("Поиск музыки…")
@@ -306,6 +319,26 @@ class Studio:
             self.summary = getattr(self.database, "summary", "")
             return result
         self.launch(job)
+
+    def regroup_stations(self, preferred):
+        self.artists = group_stations(self.root,
+                                     (track for group in self.tag_groups.values() for track in group),
+                                     self.station_modes[self.station_mode.get()])
+        names = sorted(self.artists, key=str.casefold)
+        self.fields[1].configure(values=names)
+        matches = [name for name in names if station_title(self.artists,name)==preferred]
+        fallback = next((name for name in names if station_title(self.artists,name)=="Jennifer Lopez"),
+                        names[0] if names else "")
+        self.fields[1].set(preferred if preferred in self.artists else matches[0] if matches else fallback)
+        self.status.set(f"Станций: {len(names)} • Треков: {sum(map(len,self.artists.values()))}")
+
+    def change_station_mode(self, _event=None):
+        if self.busy:
+            return
+        if self.tag_groups and Path(self.fields[0].get()).resolve() == self.root:
+            self.regroup_stations(self.fields[1].get())
+            self.play.state(["!disabled" if self.artists else "disabled"])
+        self.remember()
 
     def start(self):
         folder, artist, port, mount, password, rate, fade = [f.get() for f in self.fields]
@@ -348,14 +381,9 @@ class Studio:
         while not self.events.empty():
             item = self.events.get_nowait()
             if isinstance(item, dict):
-                self.artists = item
+                self.tag_groups = item
                 self.saved.set(self.summary)
-                names = sorted(item, key=str.casefold)
-                self.fields[1].configure(values=names)
-                preferred = self.settings.get("artist")
-                fallback = "Jennifer Lopez" if "Jennifer Lopez" in item else names[0]
-                self.fields[1].set(preferred if preferred in item else fallback)
-                self.status.set(f"Исполнителей: {len(item)} • Треков: {sum(map(len, item.values()))}")
+                self.regroup_stations(self.settings.get("artist",""))
             elif item is None:
                 self.monitor.reset()
                 self.close_qr()
