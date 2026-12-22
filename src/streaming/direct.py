@@ -56,7 +56,17 @@ def program(tracks, seconds, notice, stop, skip, mobile=None):
     failed = 0
     order = rotation(tracks)
     upcoming = next(order, None)
+    switched = None
+    original = tracks
     while upcoming is not None:
+        # Select a new rotation without closing the encoder or Icecast connection.
+        request = mobile.requested_station() if mobile and switched is None else None
+        if request:
+            switched, tracks = request
+            fallback = (order, upcoming)
+            order = rotation(tracks)
+            upcoming = next(order)
+            failed = 0
         track = upcoming
         upcoming = next(order)
         if stop.is_set():
@@ -71,12 +81,23 @@ def program(tracks, seconds, notice, stop, skip, mobile=None):
                 notice(f"Пропуск файла: {track.path}")
                 failed += 1
                 if failed >= len(tracks):
+                    if switched is not None:
+                        order, upcoming = fallback
+                        tracks = original
+                        switched = None
+                        failed = 0
+                        mobile.switch_failed()
+                        continue
                     raise ValueError("Нет читаемых аудиофайлов")
                 continue
             failed = 0
             notice(f"{track.artist} — {track.title}")
             if mobile:
-                mobile.begin(track, upcoming, len(tail), len(head), RATE)
+                mobile.begin(track, upcoming, len(tail), len(head), RATE, switched)
+                if switched is not None:
+                    original = tracks
+                    switched = None
+                    fallback = None
             yield blend(tail, head)
             tail = np.empty((0, 2), dtype="<i2")
             while not stop.is_set() and not skip.is_set():
