@@ -50,11 +50,15 @@ def read_pcm(stream, frames):
     return np.frombuffer(stream.read(frames * 4), dtype="<i2").reshape(-1, 2)
 
 
-def program(tracks, seconds, notice, stop, skip):
+def program(tracks, seconds, notice, stop, skip, mobile=None):
     """Hold only a tail and a head, not an entire song or library."""
     tail = np.empty((0, 2), dtype="<i2")
     failed = 0
-    for track in rotation(tracks):
+    order = rotation(tracks)
+    upcoming = next(order, None)
+    while upcoming is not None:
+        track = upcoming
+        upcoming = next(order)
         if stop.is_set():
             return
         fade = min(seconds, track.duration / 2) if track.duration else seconds
@@ -71,6 +75,8 @@ def program(tracks, seconds, notice, stop, skip):
                 continue
             failed = 0
             notice(f"{track.artist} — {track.title}")
+            if mobile:
+                mobile.begin(track, upcoming, len(tail), len(head), RATE)
             yield blend(tail, head)
             tail = np.empty((0, 2), dtype="<i2")
             while not stop.is_set() and not skip.is_set():
@@ -109,10 +115,10 @@ def source(port, mount, password):
             yield conn
 
 
-def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, skip):
+def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, skip, mobile=None):
     if not tracks or not 0 <= seconds <= 12 or bitrate not in (128, 192, 256, 320):
         raise ValueError("Проверь исполнителя, битрейт и длительность перехода (0–12 с)")
-    args = ["-re", "-f", "s16le", "-ar", str(RATE), "-ac", "2",
+    args = ["-re", "-probesize", "32", "-analyzeduration", "1", "-f", "s16le", "-ar", str(RATE), "-ac", "2",
             "-i", "pipe:0", "-c:a", "libmp3lame", "-b:a", f"{bitrate}k",
             "-flush_packets", "1", "-f", "mp3", "pipe:1"]
     with source(port, mount, password) as conn, process(
@@ -131,12 +137,15 @@ def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, ski
         pump = Thread(target=send)
         pump.start()
         try:
-            with closing(program(tracks, seconds, notice, stop, skip)) as audio:
+            with closing(program(tracks, seconds, notice, stop, skip, mobile)) as audio:
                 for chunk in audio:
                     for offset in range(0, len(chunk), BLOCK):
                         if stop.is_set() or skip.is_set():
                             break
-                        encoder.stdin.write(chunk[offset:offset+BLOCK].tobytes())
+                        block = chunk[offset:offset+BLOCK]
+                        encoder.stdin.write(block.tobytes())
+                        if mobile:
+                            mobile.advance(len(block))
         finally:
             encoder.kill()
             pump.join()
