@@ -28,6 +28,63 @@ def info(track):
                 year=track.year, number=track.track, disc=track.disc)
 
 
+def natural_name(name):
+    return tuple(int(part) if i % 2 else part.casefold()
+                 for i, part in enumerate(re.split(r"([0-9]+)", name)))
+
+
+class FolderCatalog:
+    """An index of the actual relative paths of the playable, indexed files."""
+    def __init__(self, root, tracks):
+        self.folders = {"root": {"name": "Папки", "folders": {}, "tracks": []}}
+        self.search = []
+        if root is None:
+            return
+        seen = set()
+        for track in tracks:
+            try:
+                rel = track.path.relative_to(root)
+            except (ValueError, AttributeError):
+                continue
+            if not rel.parts or ".." in rel.parts or key(track) in seen:
+                continue
+            seen.add(key(track))
+            parent = self.folders["root"]
+            for depth, name in enumerate(rel.parts[:-1], 1):
+                uid = hashlib.sha256("/".join(rel.parts[:depth]).encode()).hexdigest()
+                parent["folders"][uid] = name
+                parent = self.folders.setdefault(uid, {"name": name, "folders": {}, "tracks": []})
+            row = dict(info(track), kind="song", filename=rel.name,
+                       location="/".join(rel.parts[:-1]))
+            parent["tracks"].append((track, row))
+            self.search.append((f"{rel.as_posix()} {track.title} {track.artist} {track.album} {track.year or ''}".casefold(), row))
+        for folder in self.folders.values():
+            folder["tracks"].sort(key=lambda pair: natural_name(pair[1]["filename"]))
+        self.search.sort(key=lambda pair: natural_name(pair[1]["location"]+"/"+pair[1]["filename"]))
+
+    def children(self, uid="root", term=""):
+        if term.strip():
+            words = term.casefold().split()
+            return [row for value, row in self.search if all(w in value for w in words)]
+        folder = self.folders[uid]
+        return ([{"kind": "folder", "id": child, "name": name}
+                 for child, name in sorted(folder["folders"].items(), key=lambda pair: natural_name(pair[1]))]
+                + [row for _, row in folder["tracks"]])
+
+    def page(self, query):
+        uid = query.get("folder", ["root"])[0]
+        if uid not in self.folders:
+            raise KeyError(uid)
+        term = query.get("q", [""])[0][:120].strip()
+        page = max(0, min(1000000, int(query.get("page", ["0"])[0])))
+        rows = self.children(uid, term)
+        return dict(total=len(rows), rows=rows[page*60:(page+1)*60],
+                    page_size=60, songs=len(self.folders[uid]["tracks"]) if not term else 0)
+
+    def direct_tracks(self, uid):
+        return [track for track, _ in self.folders[uid]["tracks"]]
+
+
 class Mobile:
     def __init__(self, host, root, artists, artist, port, mount, skip, web_port=8788, *, token=None, database=None, roles=None):
         address = ipaddress.IPv4Address(host)
@@ -44,6 +101,7 @@ class Mobile:
         self.port = int(port)
         self.mount = mount
         self.tracks = {key(t): t for group in artists.values() for t in group}
+        self.folder_catalog = FolderCatalog(root, self.tracks.values())
         self.artists = artists
         self.stations = {key(group[0]): name for name, group in
                          sorted(artists.items(), key=lambda pair: pair[0].casefold()) if group}
@@ -75,6 +133,8 @@ class Mobile:
                     self.album_ids[id(song)] = album_id
                 releases.append(dict(id=album_id, name=album, year=year, count=len(songs)))
             self.discography[artist_id] = sorted(releases, key=lambda a: (-(a["year"] or 0), a["name"].casefold()))
+        for _, row in self.folder_catalog.search:
+            row["album_id"] = self.album_ids[id(self.tracks[row["id"]])]
         self.pending = None
         self.switch_error = None
         self.thumbnail = lru_cache(maxsize=100)(self._thumbnail)
@@ -178,11 +238,13 @@ class Mobile:
             if not self.live():
                 return 409, {}
             item = arg("id")
-            if action == "/album":
-                if item not in self.albums:
+            if action in ("/album", "/enqueue-folder"):
+                try:
+                    songs = self.albums[item] if action == "/album" else self.folder_catalog.direct_tracks(item)
+                except KeyError:
                     return 404, {}
                 existing = set(self.requests) | {self.immediate, self.inflight}
-                additions = [key(t) for t in self.albums[item] if key(t) not in existing]
+                additions = [key(t) for t in songs if key(t) not in existing]
                 if len(self.requests) + len(additions) > 100:
                     return 429, {}
                 self.requests.extend(additions)
@@ -463,7 +525,7 @@ class Handler(BaseHTTPRequestHandler):
             matched = [uid for uid in ids if uid in player.tracks]
             code = player.favorite(matched, query.get("remove")==["1"])
             return self.send(code, json.dumps(matched).encode())
-        if url.path in ("/album", "/remove", "/move", "/clear"):
+        if url.path in ("/album", "/enqueue-folder", "/remove", "/move", "/clear"):
             code, result = self.server.player.edit_queue(url.path, parse_qs(url.query))
             return self.send(code, json.dumps(result).encode())
         if url.path not in ("/next", "/station", "/play", "/enqueue"):
@@ -500,7 +562,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403)
         if role == "guest" and url.path not in ("/status","/cover"):
             return self.send(403)
-        if role == "friend" and url.path not in ("/status","/cover","/catalog","/album-art","/portrait","/library"):
+        if role == "friend" and url.path not in ("/status","/cover","/catalog","/album-art","/portrait","/library","/folders"):
             return self.send(403)
         p = self.server.player
         query = parse_qs(url.query)
@@ -518,6 +580,13 @@ class Handler(BaseHTTPRequestHandler):
                 keys = list(p.favorites)
                 version = p.fav_version
             result = dict(version=version, songs=[info(p.tracks[k]) for k in keys if k in p.tracks])
+        elif url.path == "/folders":
+            try:
+                result = p.folder_catalog.page(query)
+            except KeyError:
+                return self.send(404)
+            except ValueError:
+                return self.send(400)
         elif url.path == "/catalog":
             try:
                 result = p.catalog(query)
