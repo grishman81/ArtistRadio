@@ -4,11 +4,12 @@ import shutil
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from src.library.scanner import LibraryScanner
 from src.streaming.direct import broadcast
 from src.mobile import Mobile
+from src.studio_settings import FIELDS, player_token, read_settings, save_settings
 
 
 def catalog(root, stop, notify):
@@ -44,6 +45,7 @@ class Studio:
         self.skip = threading.Event()
         self.artists = {}
         self.busy = self.closing = False
+        self.settings = read_settings()
         self.fields = []
         self.status = tk.StringVar(value="Выбери папку и нажми «Сканировать».")
         ttk.Label(panel, text="ArtistRadio", font=("Segoe UI", 19, "bold")).grid(
@@ -58,6 +60,9 @@ class Studio:
             ("Переход, с", "5", None),
         ], 1):
             ttk.Label(panel, text=name).grid(row=i, column=0, sticky="w")
+            key = FIELDS[i-1]
+            if key and key != "artist":
+                value = self.settings.get(key, value)
             if options is None:
                 field = ttk.Entry(panel, width=36, show="*" if i == 5 else "")
                 field.insert(0, value)
@@ -85,15 +90,40 @@ class Studio:
         self.mobile = None
         ttk.Label(panel, text="IP для веб-плеера").grid(row=11, column=0, sticky="w")
         self.host = ttk.Entry(panel)
-        self.host.insert(0, "127.0.0.1")
+        self.host.insert(0, self.settings.get("host", "127.0.0.1"))
         self.host.grid(row=11, column=1, sticky="ew", padx=10, pady=8)
         self.link = tk.StringVar()
         ttk.Entry(panel, textvariable=self.link, state="readonly").grid(
             row=12, columnspan=3, sticky="ew")
         ttk.Button(panel, text="Копировать", command=self.copy_link).grid(row=11, column=2)
+        self.rotate = ttk.Button(panel, text="Сменить ссылку", command=self.rotate_link)
+        self.rotate.grid(row=13, column=2, pady=(8, 0))
+        self.saved = tk.StringVar(value="Настройки сохраняются без пароля Icecast")
+        ttk.Label(panel, textvariable=self.saved, wraplength=355).grid(
+            row=13, columnspan=2, sticky="w", pady=(8, 0))
         self.controls(False)
         window.protocol("WM_DELETE_WINDOW", self.close)
         window.after(100, self.poll)
+
+    def remember(self):
+        try:
+            self.settings = save_settings([field.get() for field in self.fields],
+                                          self.host.get(), self.settings.get("artist", ""))
+            self.saved.set("Настройки сохранены без пароля Icecast")
+        except OSError as exc:
+            self.saved.set(f"Не удалось сохранить настройки: {exc}")
+
+    def rotate_link(self):
+        if self.busy or not messagebox.askyesno(
+                "Сменить ссылку", "Старая ссылка перестанет работать. Продолжить?",
+                parent=self.window):
+            return
+        try:
+            player_token(rotate=True)
+            self.link.set("")
+            self.saved.set("Ключ заменён. Скопируй новую ссылку после запуска эфира.")
+        except OSError as exc:
+            self.saved.set(f"Не удалось заменить ключ: {exc}")
 
     def copy_link(self):
         if self.link.get().startswith("http://"):
@@ -109,7 +139,7 @@ class Studio:
 
     def controls(self, busy, live=False):
         self.busy = busy
-        for widget in [self.host, self.browse, self.scan, *self.fields]:
+        for widget in [self.rotate, self.host, self.browse, self.scan, *self.fields]:
             widget.state(["disabled" if busy else "!disabled"])
         self.play.state(["disabled" if busy or not self.artists else "!disabled"])
         self.next.state(["!disabled" if live else "disabled"])
@@ -135,6 +165,7 @@ class Studio:
         threading.Thread(target=worker, daemon=True).start()
 
     def index(self):
+        self.remember()
         self.root = Path(self.fields[0].get()).resolve()
         self.artists = {}
         self.fields[1].set("")
@@ -150,10 +181,13 @@ class Studio:
         if not (shutil.which("ffmpeg") or Path("ffmpeg.exe").is_file()):
             self.status.set("Не найден ffmpeg.exe в PATH или в папке программы.")
             return
+        self.remember()
         host = self.host.get().strip()
+        self.link.set("")
         if host:
             try:
-                self.mobile = Mobile(host, self.root, self.artists, artist, port, mount, self.skip)
+                self.mobile = Mobile(host, self.root, self.artists, artist, port, mount, self.skip,
+                                     token=player_token())
                 self.link.set(self.mobile.url)
             except (OSError, ValueError) as exc:
                 self.mobile = None
@@ -171,7 +205,9 @@ class Studio:
                 self.artists = item
                 names = sorted(item, key=str.casefold)
                 self.fields[1].configure(values=names)
-                self.fields[1].set("Jennifer Lopez" if "Jennifer Lopez" in item else names[0])
+                preferred = self.settings.get("artist")
+                fallback = "Jennifer Lopez" if "Jennifer Lopez" in item else names[0]
+                self.fields[1].set(preferred if preferred in item else fallback)
                 self.status.set(f"Исполнителей: {len(item)} • Треков: {sum(map(len, item.values()))}")
             elif item is None:
                 if self.mobile:
@@ -188,6 +224,7 @@ class Studio:
             self.window.after(100, self.poll)
 
     def close(self):
+        self.remember()
         self.closing = True
         self.stop.set()
 
