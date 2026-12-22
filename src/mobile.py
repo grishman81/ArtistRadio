@@ -122,6 +122,44 @@ class Mobile:
                 self.requests.append(track_id)
             return 202
 
+    def queue_version(self):
+        return hashlib.sha256("".join(self.requests).encode()).hexdigest()[:20]
+
+    def edit_queue(self, action, query):
+        def arg(name):
+            return query.get(name, [""])[0]
+        with self.lock:
+            if not self.live():
+                return 409, {}
+            item = arg("id")
+            if action == "/album":
+                if item not in self.albums:
+                    return 404, {}
+                existing = set(self.requests) | {self.immediate, self.inflight}
+                additions = [key(t) for t in self.albums[item] if key(t) not in existing]
+                if len(self.requests) + len(additions) > 100:
+                    return 429, {}
+                self.requests.extend(additions)
+                return 200, {"added": len(additions)}
+            if arg("version") != self.queue_version():
+                return 412, {}
+            if action == "/clear":
+                self.requests.clear()
+            elif item not in self.requests:
+                return 404, {}
+            elif action == "/remove":
+                self.requests.remove(item)
+            elif action == "/move":
+                target = arg("target")
+                if target not in self.requests:
+                    return 404, {}
+                pos = self.requests.index(target)
+                self.requests.remove(item)
+                self.requests.insert(pos, item)
+            else:
+                return 400, {}
+            return 200, {}
+
     def take_track(self):
         with self.lock:
             if self.pending is not None:
@@ -143,13 +181,13 @@ class Mobile:
     def snapshot(self):
         with self.lock:
             ids = [k for k in (self.inflight, self.immediate) if k] + list(self.requests)
-            queue = [dict(info(self.tracks[k]), requested=True) for k in ids]
+            queue = [dict(info(self.tracks[k]), requested=True, editable=k in self.requests) for k in ids]
             auto = self.state["queue"]
             if queue and auto and queue[-1]["id"] == auto[0]["id"]:
                 auto = []
             return dict(self.state, queue=queue + auto, live=self.live(),
                         active=self.active, pending=self.pending, switch_error=self.switch_error,
-                        failed_requests=self.failed_requests)
+                        failed_requests=self.failed_requests, version=self.queue_version())
 
     def _thumbnail(self, station, album=False):
         from PIL import Image, ImageOps
@@ -284,7 +322,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlsplit(self.path)
-        if not self.authorized() or url.path not in ("/next", "/station", "/play", "/enqueue"):
+        if not self.authorized():
+            return self.send(403)
+        if url.path in ("/album", "/remove", "/move", "/clear"):
+            code, result = self.server.player.edit_queue(url.path, parse_qs(url.query))
+            return self.send(code, json.dumps(result).encode())
+        if url.path not in ("/next", "/station", "/play", "/enqueue"):
             return self.send(403)
         p = self.server.player
         if url.path in ("/play", "/enqueue"):
