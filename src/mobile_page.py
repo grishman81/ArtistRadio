@@ -76,6 +76,7 @@ input{width:100%;padding:12px;border:0;border-radius:10px;font:inherit;margin:10
 .directory input{background:#ffffff10;color:white;border:1px solid #ffffff26;border-radius:14px}
 .directory input::placeholder{color:#d8cdd5}
 .directory .finder{position:sticky;top:0;background:#1a141e;z-index:2;padding:0 0 10px}
+.stationFilter{width:100%;margin:8px 0;color:#fff;background:#302733;border:1px solid #fff3;border-radius:12px;padding:10px;font:inherit}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(150px,43%),1fr));gap:20px 14px}
 .card{position:relative;display:block;min-width:0;text-align:left;border-radius:16px}
 .portrait{display:grid;place-items:center;position:relative;overflow:hidden;border-radius:15px;
@@ -555,7 +556,7 @@ function fillPictures(jobs,run){
 $('stations').onclick=async()=>{
  show('Станции')
  const finder=make('div','finder'),search=make('input',''),feedback=make('small','','Загрузка…')
- search.type='search';search.placeholder='Найти исполнителя';search.setAttribute('aria-label',search.placeholder)
+ search.type='search';search.placeholder='Найти станцию';search.setAttribute('aria-label',search.placeholder)
  feedback.setAttribute('role','status')
  finder.append(search,feedback)
  const cards=make('div','cards'),pager=make('div','pager')
@@ -564,24 +565,30 @@ $('stations').onclick=async()=>{
  try{rows=await(await api('/stations')).json()}catch(e){feedback.textContent=e.message;return}
  if(!finder.isConnected||!panel.open)return
  const size=12
+ const categories=[...new Set(rows.map(s=>s.category||'').filter(Boolean))].sort((a,b)=>a.localeCompare(b))
+ const filter=make('select','stationFilter')
+ filter.setAttribute('aria-label','Категория')
+ const all=make('option','','Все категории');all.value='';filter.append(all)
+ for(const name of categories){const opt=make('option','',name);opt.value=name;filter.append(opt)}
+ if(categories.length){finder.insertBefore(filter,feedback);filter.onchange=()=>display()}
  function display(page=0){
   clearPortraits()
   const run=pageRun
   const term=search.value.trim().toLowerCase()
-  const results=rows.filter(s=>s.name.toLowerCase().includes(term))
+  const results=rows.filter(s=>(!filter.value||s.category===filter.value)&&[s.name,s.category].filter(Boolean).join(' ').toLowerCase().includes(term))
   const active=results.findIndex(s=>s.id===data.active)
   if(active>0)results.unshift(results.splice(active,1)[0])
   const jobs=[]
   cards.replaceChildren();pager.replaceChildren()
-  feedback.textContent=results.length?'Исполнителей: '+results.length:'Ничего не найдено'
+  feedback.textContent=results.length?'Станций: '+results.length:'Ничего не найдено'
   for(const s of results.slice(page*size,(page+1)*size)){
    const card=make('button','card'),badge=make('span','badge')
    const initials=s.name.trim().split(/\s+/).slice(0,2).map(x=>Array.from(x)[0]).join('').toUpperCase()
    const pic=make('span','portrait',initials)
    pic.setAttribute('aria-hidden','true')
    pic.style.setProperty('--h',String(parseInt(s.id.slice(0,4),16)%360))
-   card.dataset.id=s.id;card.title=s.name
-   card.append(pic,badge,make('b','',s.name),make('small','',numberOfTracks(s.count)))
+   card.dataset.id=s.id;card.title=[s.category,s.name].filter(Boolean).join(' / ')
+   card.append(pic,badge,make('b','',s.name),make('small','',[s.category,numberOfTracks(s.count)].filter(Boolean).join(' · ')))
    card.onclick=()=>selectStation(s,feedback)
    cards.append(card);jobs.push({pic,id:s.id})
   }
