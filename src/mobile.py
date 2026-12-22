@@ -1,5 +1,7 @@
 """Optional LAN controls for the active Studio broadcast."""
 import hashlib
+from io import BytesIO
+from functools import lru_cache
 import ipaddress
 import json
 import secrets
@@ -30,6 +32,13 @@ class Mobile:
         self.lock = threading.Lock()
         self.token = token or secrets.token_urlsafe(18)
         self.tracks = {key(t): t for group in artists.values() for t in group}
+        self.artists = artists
+        self.stations = {key(group[0]): name for name, group in
+                         sorted(artists.items(), key=lambda pair: pair[0].casefold()) if group}
+        self.active = key(artists[artist][0]) if artists.get(artist) else None
+        self.pending = None
+        self.switch_error = None
+        self.thumbnail = lru_cache(maxsize=100)(self._thumbnail)
         self.history = deque(maxlen=40)
         self.updated = None
         self.closed = False
@@ -40,8 +49,63 @@ class Mobile:
         self.url = f"http://{host}:{self.server.server_port}/#{self.token}"
         threading.Thread(target=self.server.serve_forever, args=(.1,), daemon=True).start()
 
-    def begin(self, track, upcoming, tail, head, rate):
+    def station_list(self):
+        return [dict(id=k, name=name, count=len(self.artists[name]))
+                for k, name in self.stations.items()]
+
+    def _thumbnail(self, station):
+        from PIL import Image, ImageOps
+        group = self.artists[self.stations[station]]
+        root = self.root.resolve()
+        folder = group[0].path.resolve().parent
+        def sources():
+            for parent in (folder.parent, folder):
+                if parent == root or not parent.is_relative_to(root):
+                    continue
+                for name in ("artist.jpg", "artist.png"):
+                    photo = (parent / name).resolve()
+                    if photo.is_relative_to(root) and photo.is_file() and photo.stat().st_size <= 12000000:
+                        yield photo.read_bytes()
+            albums = set()
+            for track in group:
+                if track.path.parent not in albums:
+                    albums.add(track.path.parent)
+                    yield cover(self, key(track))
+                    if len(albums) >= 3:
+                        break
+        for data in sources():
+            if not data:
+                continue
+            try:
+                with Image.open(BytesIO(data)) as img:
+                    if img.width * img.height > 24000000:
+                        continue
+                    img.thumbnail((480, 480))
+                    thumb = ImageOps.fit(ImageOps.exif_transpose(img).convert("RGB"), (320, 320))
+                    out = BytesIO()
+                    thumb.save(out, "JPEG", quality=83)
+                    return out.getvalue()
+            except (OSError, ValueError, Image.DecompressionBombError):
+                continue
+
+    def requested_station(self):
         with self.lock:
+            if self.pending is not None:
+                self.skip.clear()
+                return self.pending, self.artists[self.stations[self.pending]]
+        return None
+
+    def switch_failed(self):
+        with self.lock:
+            self.switch_error = self.pending
+            self.pending = None
+
+    def begin(self, track, upcoming, tail, head, rate, switched=None):
+        with self.lock:
+            if switched is not None:
+                self.active = switched
+                self.state["station"] = self.stations[switched] + " Radio"
+                self.pending = None
             self.rate = rate
             self.frames = -max(0, tail-head)
             self.fade_end = min(tail, head)
@@ -116,14 +180,25 @@ class Handler(BaseHTTPRequestHandler):
                                       ("Bearer " + self.server.player.token).encode())
 
     def do_POST(self):
-        if not self.authorized() or self.path != "/next":
+        url = urlsplit(self.path)
+        if not self.authorized() or url.path not in ("/next", "/station"):
             return self.send(403)
         p = self.server.player
+        target = parse_qs(url.query).get("id", [""])[0] if url.path == "/station" else None
+        if target is not None and target not in p.stations:
+            return self.send(404)
         with p.lock:
-            allowed = p.live() and not p.state["fade"] and not p.skip.is_set()
-            if allowed:
+            if not p.live() or p.state["fade"] or p.skip.is_set() or p.pending is not None:
+                code = 409
+            elif target is not None and target == p.active:
+                code = 204
+            else:
+                if target is not None:
+                    p.pending = target
+                    p.switch_error = None
                 p.skip.set()
-        self.send(202 if allowed else 409)
+                code = 202
+        self.send(code)
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -135,7 +210,19 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(url.query)
         if url.path == "/status":
             with p.lock:
-                result = dict(p.state, live=p.live())
+                result = dict(p.state, live=p.live(), active=p.active,
+                              pending=p.pending, switch_error=p.switch_error)
+        elif url.path == "/stations":
+            result = p.station_list()
+        elif url.path == "/portrait":
+            station = query.get("id", [""])[0]
+            if station not in p.stations:
+                return self.send(404)
+            try:
+                data = p.thumbnail(station)
+            except (ImportError, OSError, ValueError):
+                data = None
+            return self.send(200, data, "image/jpeg") if data else self.send(404)
         elif url.path == "/history":
             with p.lock:
                 result = list(p.history)
