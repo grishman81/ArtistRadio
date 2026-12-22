@@ -275,6 +275,12 @@ class Studio:
                                       self.stop, self.skip, self.mobile), True)
 
     def poll(self):
+        if self.mobile:
+            with self.mobile.lock:
+                artist = self.mobile.stations.get(self.mobile.active)
+            if artist and self.fields[1].get() != artist:
+                self.fields[1].set(artist)
+                self.remember()
         while not self.events.empty():
             item = self.events.get_nowait()
             if isinstance(item, dict):
