@@ -75,12 +75,16 @@ const paths={
 function icon(k){return '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+paths[k]+'" style="'+(['play','pause','next'].includes(k)?'fill:currentColor':k==='more'?'stroke-width:4':'')+'"/></svg>'}
 document.querySelectorAll('i').forEach(e=>e.outerHTML=icon(e.dataset.i))
 for(const k in paths)if($(k))$(k).insertAdjacentHTML('afterbegin',icon(k))
-const token=location.hash.slice(1)||sessionStorage.arKey
+const token=location.hash.slice(1)||sessionStorage.arKey||localStorage.arSavedKey
 if(token){sessionStorage.arKey=token;history.replaceState(null,'','/')}
 let data={},favorites=JSON.parse(localStorage.arFav||'{}'),timer,stream,loading=false
 function note(t){$('msg').textContent=t;clearTimeout(timer);timer=setTimeout(()=>$('msg').textContent='',4500)}
 async function api(url,method='GET'){
  const r=await fetch(url,{method,headers:{Authorization:'Bearer '+token}})
+ if(r.status===403){
+  if(localStorage.arSavedKey===token)localStorage.removeItem('arSavedKey')
+  if(sessionStorage.arKey===token)sessionStorage.removeItem('arKey')
+ }
  if(!r.ok)throw Error(r.status===403?'Открой личную ссылку из окна плеера':r.status===409?'Эфир занят, повтори через пару секунд':'Нет данных ArtistRadio. Проверь запуск станции.')
  return r
 }
@@ -168,7 +172,19 @@ $('past').onclick=async()=>{
  try{const rows=await(await api('/history')).json();if($('heading').textContent==='История')items(rows)}
  catch(e){$('list').textContent=e.message}
 }
-$('more').onclick=()=>{show('Избранное');items(Object.values(favorites))}
+$('more').onclick=()=>{
+ show('Избранное');items(Object.values(favorites))
+ if(!data.live||!token)return
+ const save=document.createElement('button')
+ const refresh=()=>save.textContent=localStorage.arSavedKey===token?'Забыть доступ на этом устройстве':'Запомнить доступ на этом устройстве'
+ save.className='active'
+ save.onclick=()=>{
+  if(localStorage.arSavedKey===token)localStorage.removeItem('arSavedKey')
+  else localStorage.arSavedKey=token
+  refresh()
+ }
+ refresh();$('list').prepend(save)
+}
 $('air').onclick=()=>{poll();note('Эфир обновляется автоматически')}
 $('stations').onclick=()=>{show('Станции');items([{title:data.station||'ArtistRadio',artist:'Текущая станция · выбор на ПК'}])}
 $('library').onclick=$('search').onclick=()=>{
