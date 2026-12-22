@@ -108,6 +108,18 @@ input{width:100%;padding:12px;border:0;border-radius:10px;font:inherit;margin:10
  .songActions{width:100%}.songActions button{flex:1;padding:0 5px}
  .songRow .thumb{width:44px;height:44px}
 }
+.qrow,.qhead{display:flex;align-items:center;gap:4px;padding:10px 0;border-bottom:1px solid #fff2}
+.qrow .clip,.qhead small{flex:1}
+.qrow button{min-width:34px;font-size:19px}
+.qrow small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.handle{touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.qrow.moving{background:#ff77682b}
+.qrow.drop{outline:2px solid var(--accent);border-radius:8px}
+.onair,.onair b{color:#69e8ad}
+.onair .details:before{content:'● В ЭФИРЕ';font-size:11px;letter-spacing:1px}
+.trail{flex-wrap:wrap}
+.trail b{max-width:100%}
+.albumAdd{width:100%;border-radius:12px;background:#ff776817;margin:4px 0 12px}
 </style>
 <div id="glow"></div>
 <main>
@@ -149,7 +161,8 @@ async function api(url,method='GET'){
   if(localStorage.arSavedKey===token)localStorage.removeItem('arSavedKey')
   if(sessionStorage.arKey===token)sessionStorage.removeItem('arKey')
  }
- if(r.status===429)throw Error('Очередь заполнена. В ней уже 100 песен.')
+ if(r.status===412)throw Error('Очередь изменилась. Повтори действие.')
+ if(r.status===429)throw Error('Недостаточно места. Максимум 100 заявок.')
  if(!r.ok)throw Error(r.status===403?'Открой личную ссылку из окна плеера':r.status===409?'Эфир занят, повтори через пару секунд':'Нет данных ArtistRadio. Проверь запуск станции.')
  return r
 }
@@ -190,7 +203,8 @@ function render(d){
  $('play').disabled=false;$('next').disabled=!d.live||d.fade||!!d.pending
  if(d.pending)$('live').textContent='СМЕНА СТАНЦИИ'
  if((d.failed_requests||0)>(data.failed_requests??d.failed_requests))note('Не удалось прочитать заказанную песню.')
- if(panel.open&&$('heading').textContent==='Очередь'&&JSON.stringify(data.queue)!==JSON.stringify(d.queue))items(d.queue)
+ if(panel.open&&$('heading').textContent==='Очередь'&&!dragging&&queueStamp!==stamp(d))drawQueue(d)
+ if(panel.open&&$('heading').textContent==='Медиатека')syncSongs(d)
  if(d.switch_error&&d.switch_error!==data.switch_error)note('Не удалось прочитать треки. Продолжаем прежнюю станцию.')
  if(d.active!==data.active||d.pending!==data.pending)markStations(d)
  art($('art'),t.id);art(document.querySelector('.thumb'),u.id)
@@ -237,7 +251,78 @@ function items(rows,box=$('list')){
  }
 }
 $('close').onclick=()=>panel.close()
-$('queue').onclick=$('up').onclick=()=>{show('Очередь');items(data.queue||[])}
+let dragging=false,queueStamp=''
+function stamp(d){return JSON.stringify([d.current?.id,d.queue,d.version])}
+function syncSongs(d){
+ const queued=new Set((d.queue||[]).filter(t=>t.requested).map(t=>t.id))
+ for(const row of document.querySelectorAll('.songRow')){
+  row.classList.toggle('onair',row.dataset.song===d.current?.id)
+  row.querySelector('.enqueue').textContent=queued.has(row.dataset.song)?'✓ В очереди':'＋ В очередь'
+ }
+}
+function drawQueue(d){
+ queueStamp=stamp(d)
+ const box=$('list'),rows=(d.queue||[]).filter(t=>t.editable)
+ const total=Math.round(rows.reduce((sum,t)=>sum+(t.duration||0),0))
+ const duration=total>=3600?Math.floor(total/3600)+':'+clock(total%3600).padStart(5,'0'):clock(total)
+ const head=make('div','qhead'),clear=make('button','active','Очистить')
+ const status=make('small','active')
+ status.setAttribute('role','status')
+ head.append(make('small','',numberOfTracks(rows.length)+' · '+duration+' без наложений'),clear)
+ clear.disabled=!rows.length
+ box.replaceChildren(head,status)
+ if(d.current)box.append(make('div','item onair','● В эфире · '+d.current.artist+' — '+d.current.title))
+ async function edit(action,id='',target=''){
+  try{
+   await api('/'+action+'?version='+d.version+'&id='+id+'&target='+target,'POST')
+   await poll()
+  }catch(e){await poll();if(status.isConnected)status.textContent=e.message;else if(panel.open)$('list').prepend(make('small','active',e.message))}
+ }
+ clear.onclick=()=>{if(confirm('Убрать все заявки? Текущая песня продолжит играть.'))edit('clear')}
+ for(const t of d.queue||[]){
+  if(!t.editable){
+   box.append(make('div','item',(t.requested?'Запускается':'Далее по станции')+' · '+t.artist+' — '+t.title))
+   continue
+  }
+  const i=rows.indexOf(t),row=make('div','qrow'),desc=make('div','clip')
+  row.dataset.track=t.id
+  desc.append(make('b','',t.title),make('small','',t.artist+' · '+clock(t.duration||0)))
+  function control(symbol,label,fn){
+   const el=make('button','',symbol);el.setAttribute('aria-label',label+' · '+t.title);el.onclick=fn;return el
+  }
+  const handle=control('☰','Перетащить',null)
+  handle.className='handle'
+  handle.onpointerdown=e=>{
+   if(dragging||e.button!==0)return
+   handle.setPointerCapture(e.pointerId)
+   dragging=true;row.classList.add('moving')
+   let target=null
+   function move(event){
+    const y=event.clientY,r=panel.getBoundingClientRect()
+    if(y<r.top+45)panel.scrollTop-=24
+    else if(y>r.bottom-45)panel.scrollTop+=24
+    target?.classList.remove('drop')
+    target=document.elementFromPoint(r.left+r.width/2,y)?.closest('.qrow')
+    if(target&&target!==row)target.classList.add('drop')
+   }
+   function end(event){
+    if(event.pointerId!==e.pointerId)return
+    dragging=false;row.classList.remove('moving');target?.classList.remove('drop')
+    handle.onpointermove=handle.onpointerup=handle.onpointercancel=handle.onlostpointercapture=null
+    if(event.type==='pointerup'&&target&&target!==row)edit('move',t.id,target.dataset.track)
+    else if(panel.open&&queueStamp!==stamp(data))drawQueue(data)
+   }
+   handle.onpointermove=move
+   handle.onpointerup=handle.onpointercancel=handle.onlostpointercapture=end
+  }
+  const up=control('↑','Выше',()=>edit('move',t.id,rows[i-1].id))
+  const down=control('↓','Ниже',()=>edit('move',t.id,rows[i+1].id))
+  up.disabled=i===0;down.disabled=i===rows.length-1
+  row.append(handle,desc,up,down,control('×','Удалить',()=>edit('remove',t.id)))
+  box.append(row)
+ }
+}
+$('queue').onclick=$('up').onclick=()=>{show('Очередь');drawQueue(data)}
 $('past').onclick=async()=>{
  show('История')
  try{const rows=await(await api('/history')).json();if($('heading').textContent==='История')items(rows)}
@@ -263,7 +348,7 @@ function clearPortraits(){
  for(const url of portraits)URL.revokeObjectURL(url)
  portraits=[]
 }
-panel.onclose=()=>{clearPortraits();panel.classList.remove('directory')}
+panel.onclose=()=>{dragging=false;clearPortraits();panel.classList.remove('directory')}
 function markStations(state){
  for(const card of document.querySelectorAll('.card')){
   if(!card.dataset.id)continue
@@ -375,10 +460,11 @@ function openCatalog(focusSearch){
  }
  function song(t,jobs){
   const line=make('div','songRow'),details=make('div','details'),actions=make('div','songActions')
+  line.dataset.song=t.id
   const pic=picture(t,'thumb')
   const label=[t.artist,t.album,t.year,t.disc>1?'Диск '+t.disc:''].filter(Boolean).join(' · ')
   details.append(make('b','',(t.number?t.number+'. ':'')+t.title),make('small','',label))
-  const play=make('button','','В эфир сейчас'),add=make('button','','＋ В очередь')
+  const play=make('button','','В эфир сейчас'),add=make('button','enqueue','＋ В очередь')
   play.onclick=async()=>{
    if(!confirm('Включить «'+t.title+'» для всех слушателей сейчас?'))return
    play.disabled=true
@@ -420,6 +506,19 @@ function openCatalog(focusSearch){
   catch(e){if(rev===revision)status.textContent=e.message;return}
   if(rev!==revision||!finder.isConnected||run!==pageRun||!panel.open)return
   const {kind,total,rows}=result,jobs=[]
+  if(!term&&view.path.startsWith('album=')){
+   const all=make('button','albumAdd','＋ Весь альбом в очередь')
+   all.onclick=async()=>{
+    all.disabled=true
+    try{
+     const reply=await(await api('/album?id='+view.path.slice(6),'POST')).json()
+     status.textContent=reply.added?'Добавлено: '+numberOfTracks(reply.added):'Альбом уже в очереди'
+     poll()
+    }catch(e){status.textContent=e.message}
+    finally{all.disabled=false}
+   }
+   trail.append(all)
+  }
   status.textContent=!total?'Ничего не найдено':kind==='songs'?numberOfTracks(total):
     (kind==='albums'?'Альбомов: ':'Исполнителей: ')+total
   box.className=kind==='songs'?'':'cards'
@@ -431,6 +530,7 @@ function openCatalog(focusSearch){
    card.onclick=()=>enter(row,kind)
    box.append(card);jobs.push({pic,id:row.id,route:kind==='artists'?'/portrait':'/album-art'})
   }
+  syncSongs(data)
   fillPictures(jobs,run)
   if(total>12){
    const prev=make('button','','‹ Ранее'),next=make('button','','Далее ›')
