@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m pip install numpy mutagen pytest pyinstaller "reportlab>=4,<5" "pywin32>=308"
-      - run: python -m pytest -q tests/test_direct.py tests/test_studio_access.py tests/test_studio_mobile.py tests/test_studio_settings.py
+      - run: python -m pytest -q tests/test_direct.py tests/test_studio_access.py tests/test_studio_mobile.py tests/test_studio_settings.py tests/test_stations.py
       - run: python -m PyInstaller --clean --noconfirm --onefile --windowed --name ArtistRadio launch_studio.py
       - uses: actions/upload-artifact@v4
         with:
