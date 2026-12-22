@@ -11,6 +11,7 @@ from src.library.metadata import MetadataReader
 from src.studio_db import StudioDB
 from src.streaming.direct import broadcast
 from src.mobile import Mobile
+from src.dashboard import Dashboard, Monitor, theme
 from src.studio_access import (forget_password, load_password, qr_matrix,
                                save_password, secret_file)
 from src.studio_settings import FIELDS, player_token, read_settings, save_settings, profile, write_atomic
@@ -19,9 +20,16 @@ from src.studio_settings import FIELDS, player_token, read_settings, save_settin
 class Studio:
     def __init__(self, window):
         self.window = window
-        window.title("ArtistRadio • Icecast")
+        window.title("ArtistRadio Studio 2.0")
+        self.monitor = Monitor()
+        theme(window)
+        self.settings_window = tk.Toplevel(window)
+        self.settings_window.withdraw()
+        self.settings_window.title("ArtistRadio  •  Настройки")
+        self.settings_window.protocol("WM_DELETE_WINDOW", self.settings_window.withdraw)
+        self.settings_window.columnconfigure(0, weight=1)
         window.columnconfigure(0, weight=1)
-        panel = ttk.Frame(window, padding=20)
+        panel = ttk.Frame(self.settings_window, padding=18)
         panel.grid(sticky="ew")
         panel.columnconfigure(1, weight=1)
         self.events = queue.Queue()
@@ -126,6 +134,7 @@ class Studio:
         window.after(100, self.poll)
         self.database = None
         self.summary = ""
+        self.dashboard = Dashboard(self)
         if self.settings.get("folder"):
             self.index(cached=True)
 
@@ -260,6 +269,7 @@ class Studio:
         self.end.state(["!disabled" if busy else "disabled"])
 
     def launch(self, job, live=False):
+        self.monitor.reset()
         self.stop.clear()
         self.skip.clear()
         self.controls(True, live)
@@ -324,7 +334,7 @@ class Studio:
         self.status.set("Подключение к Icecast…")
         self.launch(lambda: broadcast(self.artists[artist], int(port), mount, password,
                                       int(rate), float(fade), self.events.put,
-                                      self.stop, self.skip, self.mobile), True)
+                                      self.stop, self.skip, self.mobile, self.monitor), True)
 
     def poll(self):
         if self.mobile:
@@ -347,6 +357,7 @@ class Studio:
                 self.fields[1].set(preferred if preferred in item else fallback)
                 self.status.set(f"Исполнителей: {len(item)} • Треков: {sum(map(len, item.values()))}")
             elif item is None:
+                self.monitor.reset()
                 self.close_qr()
                 if self.mobile:
                     self.mobile.close()
