@@ -67,8 +67,13 @@ def program(tracks, seconds, notice, stop, skip, mobile=None):
             order = rotation(tracks)
             upcoming = next(order)
             failed = 0
-        track = upcoming
-        upcoming = next(order)
+        # A listener request temporarily overrides rotation, never the station.
+        selected = mobile.take_track() if mobile and switched is None else None
+        if selected is not None:
+            track = selected
+        else:
+            track = upcoming
+            upcoming = next(order)
         if stop.is_set():
             return
         fade = min(seconds, track.duration / 2) if track.duration else seconds
@@ -79,6 +84,9 @@ def program(tracks, seconds, notice, stop, skip, mobile=None):
             head = read_pcm(decoder.stdout, size or BLOCK)
             if not len(head):
                 notice(f"Пропуск файла: {track.path}")
+                if selected is not None:
+                    mobile.track_failed()
+                    continue
                 failed += 1
                 if failed >= len(tracks):
                     if switched is not None:
@@ -90,6 +98,8 @@ def program(tracks, seconds, notice, stop, skip, mobile=None):
                         continue
                     raise ValueError("Нет читаемых аудиофайлов")
                 continue
+            if selected is not None and len(tracks) > 1 and upcoming.path == track.path:
+                upcoming = next(order)
             failed = 0
             notice(f"{track.artist} — {track.title}")
             if mobile:
