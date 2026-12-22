@@ -1,5 +1,8 @@
 """Optional LAN controls for the active Studio broadcast."""
 import hashlib
+import http.client
+from http.cookies import SimpleCookie, CookieError
+import re
 from io import BytesIO
 from functools import lru_cache
 import ipaddress
@@ -26,13 +29,20 @@ def info(track):
 
 
 class Mobile:
-    def __init__(self, host, root, artists, artist, port, mount, skip, web_port=8788, *, token=None, database=None):
+    def __init__(self, host, root, artists, artist, port, mount, skip, web_port=8788, *, token=None, database=None, roles=None):
         address = ipaddress.IPv4Address(host)
         if not address.is_private or address.is_unspecified or address.is_multicast:
             raise ValueError("Укажи локальный IPv4 компьютера")
         self.root, self.skip = root, skip
         self.lock = threading.Lock()
         self.token = token or secrets.token_urlsafe(18)
+        self.roles = roles or {"admin": self.token}
+        if len(set(self.roles.values())) != len(self.roles) or not all(self.roles.values()):
+            raise ValueError("Повторяющиеся ключи доступа")
+        self.listeners = 0
+        self.listen_key = secrets.token_urlsafe(32)
+        self.port = int(port)
+        self.mount = mount
         self.tracks = {key(t): t for group in artists.values() for t in group}
         self.artists = artists
         self.stations = {key(group[0]): name for name, group in
@@ -366,6 +376,14 @@ def cover(player, number):
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 15
+
+    def handle_one_request(self):
+        if not ipaddress.ip_address(self.client_address[0]).is_private:
+            self.close_connection = True
+            return
+        super().handle_one_request()
+
     def log_message(self, *args):
         pass
 
@@ -377,16 +395,66 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
+        if getattr(self,"grant_audio",False):
+            host = self.headers.get("Host", "").split(":")[0]
+            secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" or not re.fullmatch(r"[0-9.]+|localhost",host) else ""
+            self.send_header("Set-Cookie", "arAudio="+self.server.player.listen_key+
+                             "; Path=/listen; HttpOnly; SameSite=Strict"+secure)
         self.end_headers()
         self.wfile.write(data)
 
-    def authorized(self):
-        return secrets.compare_digest(self.headers.get("Authorization", "").encode(),
-                                      ("Bearer " + self.server.player.token).encode())
+    def role(self):
+        supplied = self.headers.get("Authorization", "").encode()
+        if self.headers.get("X-ArtistRadio"):
+            supplied = ("Bearer " + self.headers["X-ArtistRadio"]).encode()
+        for role, token in self.server.player.roles.items():
+            if secrets.compare_digest(supplied, ("Bearer " + token).encode()):
+                return role
+        return None
+
+    def listen(self):
+        p = self.server.player
+        try:
+            cookie = SimpleCookie(self.headers.get("Cookie", ""))["arAudio"].value
+        except (CookieError, KeyError):
+            return self.send(403)
+        if not secrets.compare_digest(cookie.encode(), p.listen_key.encode()):
+            return self.send(403)
+        if not re.fullmatch(r"/[A-Za-z0-9_-][A-Za-z0-9._-]*",p.mount):
+            return self.send(503)
+        upstream = http.client.HTTPConnection("127.0.0.1",p.port,timeout=10)
+        started = False
+        try:
+            upstream.request("GET",p.mount)
+            response = upstream.getresponse()
+            if response.status != 200:
+                return self.send(503)
+            self.send_response(200)
+            self.send_header("Content-Type","audio/mpeg")
+            self.send_header("Cache-Control","private, no-store")
+            self.send_header("Connection","close")
+            self.end_headers()
+            with p.lock:
+                p.listeners += 1
+            started = True
+            while not p.closed:
+                block = response.read1(8192)
+                if not block or p.closed:
+                    break
+                self.wfile.write(block)
+        except (OSError, http.client.HTTPException):
+            if not started:
+                self.send(502)
+        finally:
+            if started:
+                with p.lock:
+                    p.listeners -= 1
+            upstream.close()
 
     def do_POST(self):
         url = urlsplit(self.path)
-        if not self.authorized():
+        role = self.role()
+        if role != "admin" and not (role == "friend" and url.path == "/enqueue"):
             return self.send(403)
         if url.path == "/favorite":
             query = parse_qs(url.query)
@@ -425,12 +493,26 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/":
             return self.send(200, PAGE.encode(), "text/html; charset=utf-8")
-        if not self.authorized():
+        if url.path == "/listen":
+            return self.listen()
+        role = self.role()
+        if role is None:
+            return self.send(403)
+        if role == "guest" and url.path not in ("/status","/cover"):
+            return self.send(403)
+        if role == "friend" and url.path not in ("/status","/cover","/catalog","/album-art","/portrait","/library"):
             return self.send(403)
         p = self.server.player
         query = parse_qs(url.query)
         if url.path == "/status":
             result = p.snapshot()
+            self.grant_audio = True
+            result["role"] = role
+            result["stream"] = "/listen"
+            if role != "admin":
+                for field in ("version","favorites_version","pending","switch_error","save_error","failed_requests"):
+                    result.pop(field, None)
+                result["queue"] = []
         elif url.path == "/favorites":
             with p.lock:
                 keys = list(p.favorites)
@@ -468,7 +550,10 @@ class Handler(BaseHTTPRequestHandler):
                         break
         elif url.path == "/cover":
             try:
-                data = cover(p, query.get("id", [""])[0]) or b""
+                uid = query.get("id", [""])[0]
+                if role == "guest" and uid != (p.state["current"] or {}).get("id"):
+                    return self.send(403)
+                data = cover(p, uid) or b""
             except OSError:
                 data = b""
             if data.startswith(b"\xff\xd8"):
