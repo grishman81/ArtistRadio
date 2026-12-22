@@ -6,12 +6,12 @@ import unittest
 import wave
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 from PIL import Image
 
-from src.dashboard import Monitor, artwork, clock, key
+from src.dashboard import Dashboard, Monitor, artwork, clock, configure_changed, key
 from src.library.models import Track
 from src.streaming.direct import RATE, program
 
@@ -19,6 +19,54 @@ from src.streaming.direct import RATE, program
 class DashboardTests(unittest.TestCase):
     def test_clock(self):
         self.assertEqual(clock(3612),"1:00:12")
+
+    def test_unchanged_widgets_are_not_reconfigured(self):
+        widget=Mock()
+        widget.cget.side_effect={"text":"Эфир","state":"normal"}.get
+        configure_changed(widget,text="Эфир",state="normal")
+        widget.configure.assert_not_called()
+        configure_changed(widget,text="Стоп",state="normal")
+        widget.configure.assert_called_once_with(text="Стоп")
+
+    def test_progress_reuses_canvas_items(self):
+        dashboard=Dashboard.__new__(Dashboard)
+        graph=dashboard.graph=Mock()
+        graph.winfo_width.return_value=300
+        graph.create_line.side_effect=[1,2]
+        graph.create_oval.return_value=3
+        graph.create_text.side_effect=[4,5]
+        dashboard.graph_state=dashboard.graph_items=None
+        dashboard.draw(5,100)
+        graph.reset_mock()
+        dashboard.draw(5,100)
+        graph.coords.assert_not_called()
+        graph.itemconfigure.assert_not_called()
+        dashboard.draw(10,100)
+        graph.coords.assert_called()
+        graph.create_line.assert_not_called()
+        graph.delete.assert_not_called()
+        dashboard.draw(0,0)
+        graph.itemconfigure.assert_any_call(2,state="hidden")
+        dashboard.draw(1,100)
+        graph.itemconfigure.assert_any_call(2,state="normal")
+
+    def test_window_geometry_suspends_only_dashboard_refresh(self):
+        dashboard=Dashboard.__new__(Dashboard)
+        dashboard.root=Mock()
+        dashboard.last_geometry_change=float("-inf")
+        with patch("src.dashboard.time.monotonic",return_value=10):
+            dashboard.geometry_changed(SimpleNamespace(widget=object()))
+            self.assertEqual(dashboard.last_geometry_change,float("-inf"))
+            dashboard.geometry_changed(SimpleNamespace(widget=dashboard.root))
+            self.assertEqual(dashboard.last_geometry_change,10)
+            # No Studio instance is necessary: moving the window skips the
+            # entire visual update but leaves the refresh timer running.
+            dashboard.tick()
+        dashboard.root.after.assert_called_once()
+        with patch("src.dashboard.time.monotonic",return_value=11):
+            dashboard.root.state.return_value="iconic"
+            dashboard.tick()
+        self.assertEqual(dashboard.root.after.call_count,2)
 
     def test_cover(self):
         with tempfile.TemporaryDirectory() as tmp:
