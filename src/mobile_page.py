@@ -65,7 +65,7 @@ small{font-size:13px;color:#dbced7}
 #qualityMenu button:hover,#qualityMenu button:focus-visible{background:#ffffff17}
 #qualityMenu[hidden],#qualityMenu button[hidden]{display:none}
 #play{background:white;color:#100b12;border-radius:50%;width:66px;height:66px}
-#play svg,#next svg{width:31px;height:31px}
+#play svg{width:31px;height:31px}
 .active,#heart.active{color:var(--accent)}
 #heart.active svg{fill:currentColor}
 .thumb{width:51px;height:51px;flex-shrink:0;border-radius:8px}
@@ -178,8 +178,10 @@ main>section #skipBack{grid-column:2}
 main>section #play{grid-column:3}
 main>section #skipForward{grid-column:4}
 main>section #next{grid-column:5}
-#skipBack svg,#skipForward svg{width:29px;height:29px}
-#skipBack svg text,#skipForward svg text{font:700 8px system-ui,sans-serif;fill:currentColor;stroke:none}
+#repeat svg,#next svg{width:38px;height:38px}
+#skipBack svg,#skipForward svg{width:42px;height:42px;stroke-width:2.1}
+#skipBack svg text,#skipForward svg text{font:700 11.5px system-ui,sans-serif;font-variant-numeric:tabular-nums;fill:currentColor;stroke:none}
+@media(min-width:900px) and (min-height:540px){#repeat svg,#next svg{width:42px;height:42px}#skipBack svg,#skipForward svg{width:46px;height:46px}}
 .menuActions{display:flex;gap:8px;margin:12px 0}
 .menuActions button{flex:1;background:#ffffff0b;border-radius:12px;padding:8px}
 body:not([data-role="admin"]) main>section{gap:0}
@@ -217,11 +219,11 @@ body.playing #live.onair #eq{display:inline-flex}
 <div id="glow"></div>
 <main>
 <header><span class="row" style="gap:7px"><i data-i="wave"></i>ArtistRadio</span><span class="row"><button id="search" aria-label="Поиск"></button><button id="more" aria-label="Меню"></button></span></header>
-<h1><span id="station">ArtistRadio</span><span id="live"><span id="liveText">ПОДКЛЮЧЕНИЕ</span><span id="eq" aria-label="Спектр звука"><span title="20 Hz"></span><span title="60 Hz"></span><span title="125 Hz"></span><span title="1 kHz"></span><span title="4 kHz"></span><span title="8 kHz"></span><span title="16 kHz"></span></span></span></h1>
+<h1><span id="station">ArtistRadio</span><span id="live"><span id="liveText">ПОДКЛЮЧЕНИЕ</span><span id="eq" aria-label="Спектр звука"><span title="40 Hz"></span><span title="60 Hz"></span><span title="125 Hz"></span><span title="1 kHz"></span><span title="4 kHz"></span><span title="8 kHz"></span><span title="16 kHz"></span></span></span></h1>
 <div id="art"><i data-i="wave"></i></div>
 <div id="details"><section><div class="clip"><h2 id="song">Прямой эфир</h2><p id="artist"></p><p id="album"></p></div><button id="heart" aria-label="Избранное"></button></section>
 <div id="bar"><div id="fill"></div><input id="seek" type="range" min="0" max="0" step="0.1" value="0" disabled aria-label="Перемотка эфира для всех слушателей"></div><div class="timeline"><small id="elapsed">0:00</small><div class="qualityControls"><small id="fade"></small></div><small id="left"></small></div></div>
-<section><button id="repeat" aria-label="Повтор станции" disabled></button><button id="skipBack" aria-label="На 15 секунд назад в эфире" title="На 15 секунд назад" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 3v6h6M4 9a9 9 0 1 1-1 6"/><text x="12" y="15" text-anchor="middle">15</text></svg></button><button id="play" aria-label="Слушать" disabled></button><button id="skipForward" aria-label="На 15 секунд вперёд в эфире" title="На 15 секунд вперёд" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 3v6h-6M20 9a9 9 0 1 0 1 6"/><text x="12" y="15" text-anchor="middle">15</text></svg></button><button id="next" aria-label="Следующий трек в эфире" disabled></button></section>
+<section><button id="repeat" aria-label="Повтор станции" disabled></button><button id="skipBack" aria-label="На 15 секунд назад в эфире" title="На 15 секунд назад" disabled><svg aria-hidden="true" viewBox="0 0 32 32"><path d="M5.5 5.5v8h8M5.5 13.5A12 12 0 1 1 5.2 21.5"/><text x="16.5" y="21" text-anchor="middle">15</text></svg></button><button id="play" aria-label="Слушать" disabled></button><button id="skipForward" aria-label="На 15 секунд вперёд в эфире" title="На 15 секунд вперёд" disabled><svg aria-hidden="true" viewBox="0 0 32 32"><path d="M26.5 5.5v8h-8M26.5 13.5A12 12 0 1 0 26.8 21.5"/><text x="15.5" y="21" text-anchor="middle">15</text></svg></button><button id="next" aria-label="Следующий трек в эфире" disabled></button></section>
 <button id="up"><span class="thumb"><i data-i="wave"></i></span><span class="clip"><small>Далее в эфире</small><b id="upTitle">Очередь пуста</b></span></button>
 <nav><button class="active" id="air">Эфир</button><button id="stations">Станции</button><button id="library">Медиатека</button><div class="qualityWrap" id="qualityWrap"><button id="quality" aria-label="Качество звука" aria-expanded="false" aria-controls="qualityMenu">320 kb/s</button><div id="qualityMenu" role="group" aria-label="Выбрать качество звука" hidden><button id="quality128">128 kb/s</button><button id="quality192">192 kb/s</button><button id="quality320">320 kb/s</button></div></div></nav>
 </main>
@@ -616,6 +618,14 @@ function updateRepeat(d){
 }
 // Update targets from the real spectrum independently of the display clock.
 const spectrumTargets=Array(7).fill(0),spectrumShown=Array(7).fill(0)
+// Display tuning only: 40 Hz and treble have full travel, low mids are subtle.
+// The underlying measured energy and the audio stream are unchanged.
+const spectrumTravel=[1,.17,.22,.52,1,1,1]
+const spectrumGain=[1.45,1,1,1.1,1.45,1.65,1.85]
+function meterTarget(value,i){
+ const n=Number(value)
+ return Number.isFinite(n)?spectrumTravel[i]*Math.min(1,Math.max(0,n)*spectrumGain[i]):0
+}
 let spectrumFrame=null,spectrumLastFrame=null,spectrumLastData=-Infinity
 function paintSpectrum(){
  const bars=$('eq').children
@@ -643,8 +653,7 @@ function animateSpectrum(now){
 }
 function drawSpectrum(levels=[]){
  for(let i=0;i<7;i++){
-  const level=Number(levels[i])
-  spectrumTargets[i]=Number.isFinite(level)?Math.max(0,Math.min(1,level)):0
+  spectrumTargets[i]=meterTarget(levels[i],i)
  }
  spectrumLastData=performance.now()
  if(spectrumFrame===null&&canDrawSpectrum())spectrumFrame=requestAnimationFrame(animateSpectrum)

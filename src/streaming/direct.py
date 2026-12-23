@@ -21,12 +21,12 @@ FLAGS = getattr(sp, "CREATE_NO_WINDOW", 0)
 class SpectrumMeter:
     """Seven bands, updated every 10 ms using overlapping FFT windows.
 
-    Bass needs a longer window (two periods at 20 Hz); higher frequencies
+    Bass needs a longer window (four periods at 40 Hz); higher frequencies
     use only the last 20 ms so short transients stay responsive.
     Analysis PCM never changes the audio sent to Icecast.
     """
-    CENTERS = (20, 60, 125, 1000, 4000, 8000, 16000)
-    EDGES = (10, 35, 87, 354, 2000, 5657, 11314, RATE/2)
+    CENTERS = (40, 60, 125, 1000, 4000, 8000, 16000)
+    EDGES = (10, 50, 87, 354, 2000, 5657, 11314, RATE/2)
     BASS_WINDOW = RATE // 10
     TREBLE_WINDOW = RATE // 50
 

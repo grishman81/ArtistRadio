@@ -16,7 +16,8 @@ from src.streaming.direct import RATE, BLOCK, METER_HOP, SpectrumMeter, program
 
 class LiveSpectrumTest(unittest.TestCase):
     def test_exact_seven_frequency_centres(self):
-        for i,hz in enumerate((20,60,125,1000,4000,8000,16000)):
+        self.assertEqual(SpectrumMeter.CENTERS,(40,60,125,1000,4000,8000,16000))
+        for i,hz in enumerate(SpectrumMeter.CENTERS):
             meter=SpectrumMeter()
             tone=(np.sin(2*np.pi*hz*np.arange(BLOCK)/RATE)*18000).astype("<i2")
             meter.accept(np.stack([tone,-tone],axis=1))
