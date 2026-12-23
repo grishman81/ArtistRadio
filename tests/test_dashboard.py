@@ -182,11 +182,17 @@ class DashboardTests(unittest.TestCase):
                 s.monitor.begin(track,track)
                 s.monitor.accept(np.zeros((4410,2),dtype=np.int16))
                 s.monitor.seek_control.begin(120)
-                left=SimpleNamespace(x=5,y=8)
-                middle=SimpleNamespace(x=d.graph.winfo_width()/2,y=8)
-                d.seek_press(left)
-                d.seek_move(middle)
-                d.seek_release(middle)
+                # A non-interactive Windows CI desktop may have an unmapped
+                # canvas even after update_idletasks. Test both layout states.
+                with patch.object(d.graph,"winfo_width",return_value=1):
+                    d.seek_press(SimpleNamespace(x=0,y=8))
+                    self.assertIsNone(d.seek_preview)
+                with patch.object(d.graph,"winfo_width",return_value=610):
+                    left=SimpleNamespace(x=5,y=8)
+                    middle=SimpleNamespace(x=305,y=8)
+                    d.seek_press(left)
+                    d.seek_move(middle)
+                    d.seek_release(middle)
                 self.assertAlmostEqual(s.monitor.seek_control.take(),60)
                 s.monitor.seek_control.finish(True)
                 d.pulse(True)

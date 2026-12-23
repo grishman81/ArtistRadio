@@ -685,7 +685,8 @@ class Dashboard:
     def seek_press(self,event):
         m=self.s.monitor
         snap=m.seek_control.snapshot()
-        if event.y>20 or not m.started or not m.track or not snap["seekable"] or self.s.skip.is_set():
+        if (event.y>20 or self.graph.winfo_width()<=10 or not m.started or not m.track
+                or not snap["seekable"] or self.s.skip.is_set()):
             return
         duration=m.track.duration
         self.seek_preview=(snap["seek_id"],duration,self.seek_fraction(event.x,duration))
