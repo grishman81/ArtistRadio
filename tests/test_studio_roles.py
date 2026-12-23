@@ -24,7 +24,7 @@ class RolesTest(unittest.TestCase):
         threading.Thread(target=source.serve_forever,args=(.01,),daemon=True).start()
         self.addCleanup(source.server_close)
         self.addCleanup(source.shutdown)
-        a,b = [Track(path=Path(n),artist="Demo",title=n) for n in ("A","B")]
+        a,b = [Track(path=Path(n),artist="Demo",title=n,duration=20) for n in ("A","B")]
         self.b = key(b)
         self.roles = {"admin":"one","friend":"two","guest":"three"}
         self.player = Mobile("127.0.0.1",Path("."),{"Demo":[a,b]},"Demo",source.server_port,
@@ -45,7 +45,7 @@ class RolesTest(unittest.TestCase):
     def test_access(self):
         self.assertEqual(self.call("/status")[0],403)
         for role in ("guest","friend"):
-            for action in ("play","clear","remove","move","station","next","album","enqueue-folder","favorite"):
+            for action in ("play","clear","remove","move","station","next","album","enqueue-folder","favorite","seek"):
                 self.assertEqual(self.call("/"+action+"?id="+self.b,role,"POST")[0],403)
             for path in ("/favorites","/history"):
                 self.assertEqual(self.call(path,role)[0],403)
@@ -71,3 +71,17 @@ class RolesTest(unittest.TestCase):
             header = cookie.split(";")[0]
             self.assertEqual(self.call("/listen",cookie=header)[:2],(200,b"MP3 test data"))
             self.assertEqual(self.call("/next",method="POST",cookie=header)[0],403)
+
+    def test_seek_authorization(self):
+        status=json.loads(self.call("/status","admin")[1])
+        self.assertTrue(status["seekable"])
+        token=status["seek_id"]
+        for role in ("guest","friend"):
+            status=json.loads(self.call("/status",role)[1])
+            self.assertFalse(status["seekable"])
+            self.assertNotIn("seek_id",status)
+            self.assertEqual(self.call("/seek?id="+token+"&position=10",role,"POST")[0],403)
+        self.assertEqual(self.call("/seek?id=old&position=5","admin","POST")[0],409)
+        self.assertEqual(self.call("/seek?id="+token+"&position=nan","admin","POST")[0],400)
+        self.assertEqual(self.call("/seek?id="+token+"&position=5","admin","POST")[0],202)
+        self.assertEqual(self.call("/seek?id="+token+"&position=6","admin","POST")[0],409)

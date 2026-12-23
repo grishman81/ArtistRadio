@@ -2,6 +2,7 @@
 from io import BytesIO
 from types import SimpleNamespace
 import threading
+import math
 import time
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -9,7 +10,7 @@ from tkinter import ttk, messagebox
 from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 
 from src.mobile import FolderCatalog, cover, info, key, natural_name, station_title
-from src.streaming.direct import RATE
+from src.streaming.direct import RATE, SeekControl
 
 BG, PANEL, WELL = "#17131d", "#211c28", "#302937"
 SIDEBAR, BORDER = "#1c1722", "#403747"
@@ -20,10 +21,10 @@ GEOMETRY_SETTLE_SECONDS = .20
 ALL_CATEGORIES = "Все категории"
 
 
-def rounded_image(root, fill, border=None, radius=10, size=(44,28)):
+def rounded_image(root, fill, border=None, radius=10, size=(44,28), background=BG):
     # Render at 3x for crisp antialiased corners on standard and high DPI desktops.
     w,h=size
-    im=Image.new("RGBA",(w*3,h*3))
+    im=Image.new("RGB",(w*3,h*3),background)
     ImageDraw.Draw(im).rounded_rectangle((0,0,w*3-1,h*3-1),radius=radius*3,
                                         fill=fill,outline=border,width=3 if border else 0)
     return ImageTk.PhotoImage(im.resize(size,Image.Resampling.LANCZOS),master=root)
@@ -36,15 +37,17 @@ def dark_caption(window):
         if not hasattr(ctypes,"windll"):
             return
         window.update_idletasks()
-        get_parent=ctypes.windll.user32.GetParent
-        get_parent.argtypes=[ctypes.c_void_p]
-        get_parent.restype=ctypes.c_void_p
-        hwnd=get_parent(window.winfo_id())
+        get_ancestor=ctypes.windll.user32.GetAncestor
+        get_ancestor.argtypes=[ctypes.c_void_p,ctypes.c_uint]
+        get_ancestor.restype=ctypes.c_void_p
+        hwnd=get_ancestor(window.winfo_id(),2)
         enabled=ctypes.c_int(1)
         set_attr=ctypes.windll.dwmapi.DwmSetWindowAttribute
         set_attr.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_void_p,ctypes.c_uint]
         if hwnd:
             set_attr(hwnd,20,ctypes.byref(enabled),ctypes.sizeof(enabled))
+            rounded=ctypes.c_int(2)
+            set_attr(hwnd,33,ctypes.byref(rounded),ctypes.sizeof(rounded))
     except (AttributeError,OSError,tk.TclError):
         pass
 
@@ -56,14 +59,19 @@ def clock(seconds):
 
 class Monitor:
     def __init__(self):
+        self.seek_control=SeekControl()
         self.reset()
 
     def reset(self):
+        self.seek_control.reset()
         self.started = self.track = self.upcoming = None
         self.frames = 0
 
     def begin(self,track,upcoming):
         self.track,self.upcoming,self.frames = track,upcoming,0
+
+    def seek_to(self,frames):
+        self.frames=frames
 
     def accept(self,block):
         if self.started is None:
@@ -89,31 +97,46 @@ def theme(root):
     root.option_add("*TCombobox*Listbox.selectBackground","#75434c")
     # Keep Tk's native focus, keyboard and disabled behavior; draw only the button surface.
     root._studio_images=[]
-    for name,palette,ink,anchor in [
-        ("Action",(WELL,"#3d3346","#514050","#282330"),FG,"center"),
-        ("Primary",(RED,"#ff9b91","#e5685e","#44313a"),"#261419","center"),
-        ("Navigation",(SIDEBAR,"#342b3b","#413442",SIDEBAR),FG,"w"),
-        ("Selected",("#55323f","#663d49","#71414d","#55323f"),RED,"w"),
-        ("Favorite",("#492a38","#663b49","#753e4a","#282330"),RED,"center"),
+    for name,palette,ink,anchor,back in [
+        ("Action",(WELL,"#3d3346","#514050","#282330"),FG,"center",BG),
+        ("PanelAction",(WELL,"#3d3346","#514050","#282330"),FG,"center",PANEL),
+        ("SideAction",(WELL,"#3d3346","#514050","#282330"),FG,"center",SIDEBAR),
+        ("Primary",(RED,"#ff9b91","#e5685e","#44313a"),"#261419","center",BG),
+        ("PanelPrimary",(RED,"#ff9b91","#e5685e","#44313a"),"#261419","center",PANEL),
+        ("Navigation",(SIDEBAR,"#342b3b","#413442",SIDEBAR),FG,"w",SIDEBAR),
+        ("Selected",("#55323f","#663d49","#71414d","#55323f"),RED,"w",SIDEBAR),
+        ("Favorite",("#492a38","#663b49","#753e4a","#282330"),RED,"center",BG),
     ]:
         normal,hover,pressed,disabled=[rounded_image(root,color,
-            BORDER if name=="Action" else None) for color in palette]
-        focus=rounded_image(root,palette[0],RED)
+            BORDER if name.endswith("Action") else None,background=back) for color in palette]
+        focus=rounded_image(root,palette[0],RED,background=back)
         root._studio_images.extend([normal,hover,pressed,disabled,focus])
         element="Studio."+name+".border"
+        # A solid corner matching the parent prevents the native ttk hover
+        # background from leaking through transparent pixels in the button skin.
         style.element_create(element,"image",normal,("disabled",disabled),
                              ("pressed",pressed),("active",hover),("focus",focus),
-                             border=10,sticky="nsew")
+                             border=12,sticky="nsew")
         st=name+".TButton"
-        style.layout(st,[(element,{"sticky":"nsew","children":[
-            ("Button.padding",{"sticky":"nsew","children":[("Button.label",{"sticky":"nsew"})]})]})])
-        style.configure(st,background=BG,foreground=ink,anchor=anchor,padding=(13,9),
-                        font=(FONT,-14,"bold"))
-        style.map(st,foreground=[("disabled","#9b909e")])
+        layout=[(element,{"sticky":"nsew","children":[
+            ("Button.padding",{"sticky":"nsew","children":[("Button.label",{"sticky":"nsew"})]})]})]
+        for style_name in ([st,"TButton"] if name=="PanelAction" else [st]):
+            style.layout(style_name,layout)
+            style.configure(style_name,background=back,foreground=ink,anchor=anchor,padding=(13,9),
+                            font=(FONT,-14,"bold"))
+            style.map(style_name,background=[("active",back),("pressed",back),("disabled",back),("focus",back)],
+                      foreground=[("disabled","#9b909e")])
     style.configure("Horizontal.TScale",background=RED,troughcolor=WELL,
                     bordercolor=WELL,lightcolor=RED,darkcolor=RED)
-    style.configure("TButton",background=WELL,padding=(12,8))
-    style.map("TButton",background=[("active","#44364a")],foreground=[("disabled",MUTED)])
+    style.configure("TButton",padding=(12,8))
+    # Menubuttons have a separate native layout; keep the indicator and
+    # keyboard/menu semantics, replacing the same square hover surface.
+    style.layout("TMenubutton",[("Studio.PanelAction.border",{"sticky":"nsew","children":[
+        ("Menubutton.indicator",{"side":"right"}),
+        ("Menubutton.padding",{"sticky":"ew","children":[("Menubutton.label",{"sticky":"ew"})]})
+    ]})])
+    style.configure("TMenubutton",background=PANEL,padding=(12,8),font=(FONT,-14,"bold"))
+    style.map("TMenubutton",background=[("active",PANEL),("pressed",PANEL),("disabled",PANEL)])
     style.configure("Vertical.TScrollbar",background=WELL,troughcolor=PANEL,
                     arrowcolor=MUTED,bordercolor=PANEL,lightcolor=WELL,darkcolor=WELL)
     style.configure("Studio.Treeview",background=PANEL,fieldbackground=PANEL,foreground=FG,
@@ -129,9 +152,35 @@ def label(parent,text="",size=15,color=FG,bold=False,**kw):
                     fg=color,bg=parent["bg"],anchor="w",bd=0,**kw)
 
 
+class RoundedPanel(tk.Frame):
+    """The rounded surface is a retained canvas behind ordinary Tk children."""
+    def __init__(self,parent,*,bg=PANEL,radius=14,border=BORDER,**kw):
+        super().__init__(parent,bg=bg,bd=0,highlightthickness=0,**kw)
+        self.radius=radius
+        self.surface=tk.Canvas(self,bg=parent["bg"],bd=0,highlightthickness=0)
+        self.surface.place(x=0,y=0,relwidth=1,relheight=1,bordermode="outside")
+        self.shape=self.surface.create_polygon(0,0,0,0,fill=bg,outline=border or bg,
+                                               width=1,smooth=True,splinesteps=16)
+        self.surface.bind("<Configure>",self.resize_surface)
+        self.tk.call("lower",self.surface._w)
+
+    def resize_surface(self,event):
+        x,y=1,1
+        w,h=event.width-1,event.height-1
+        if w<3 or h<3:
+            return
+        r=min(self.radius,(w-x)/2,(h-y)/2)
+        self.surface.coords(self.shape,
+            x+r,y,x+r,y,w-r,y,w-r,y,w,y,w,y+r,w,y+r,
+            w,h-r,w,h-r,w,h,w-r,h,w-r,h,
+            x+r,h,x+r,h,x,h,x,h-r,x,h-r,
+            x,y+r,x,y+r,x,y,x+r,y)
+
+
 def button(parent,text,command,primary=False):
+    prefix="Panel" if parent["bg"]==PANEL else "Side" if parent["bg"]==SIDEBAR and not primary else ""
     return ttk.Button(parent,text=text,command=command,
-                      style="Primary.TButton" if primary else "Action.TButton",takefocus=True)
+                      style=prefix+("Primary.TButton" if primary else "Action.TButton"),takefocus=True)
 
 
 def configure_changed(widget, **options):
@@ -211,6 +260,7 @@ class Dashboard:
         root.after_idle(lambda:dark_caption(root))
         self.last_image=self.ready=self.loading=self.photo=None
         self.graph_items=self.graph_state=None
+        self.seek_preview=None
         self.last_geometry_change=float("-inf")
         root.bind("<Configure>",self.geometry_changed,add="+")
         self.values=[bind_field(f) for f in studio.fields]
@@ -219,7 +269,7 @@ class Dashboard:
         self.main=tk.Frame(root,bg=BG)
         root.rowconfigure(0,weight=1)
         self.main.grid(sticky="nsew")
-        footer=tk.Frame(self.main,bg=SIDEBAR,padx=20,pady=9,highlightbackground=BORDER,highlightthickness=1)
+        footer=RoundedPanel(self.main,bg=SIDEBAR,padx=20,pady=9,radius=12)
         footer.pack(side="bottom",fill="x")
         self.elapsed=label(footer,"0:00",13)
         self.elapsed.pack(side="right")
@@ -252,14 +302,20 @@ class Dashboard:
         area.pack(fill="both",expand=True)
         top=tk.Frame(area,bg=BG)
         top.pack(fill="x",pady=(0,14))
-        indicator=tk.Frame(top,bg=PANEL,padx=12,pady=9,highlightbackground=BORDER,highlightthickness=1)
+        indicator=RoundedPanel(top,padx=12,pady=9)
         indicator.pack(side="right",anchor="n",padx=(10,0))
         label(indicator,"◉",15,RED).pack(side="left",padx=(0,7))
         label(indicator,textvariable=studio.count,size=14).pack(side="left")
         self.station=label(top,"ArtistRadio",27,FG,True)
         self.station.pack(fill="x")
-        self.live=label(top,"●  ОЖИДАНИЕ",13,MUTED,True)
-        self.live.pack(fill="x",pady=(4,0))
+        live_row=tk.Frame(top,bg=BG)
+        live_row.pack(fill="x",pady=(4,0))
+        self.live_dot=tk.Canvas(live_row,bg=BG,width=20,height=20,bd=0,highlightthickness=0)
+        self.live_dot.pack(side="left")
+        self.pulse_ring=self.live_dot.create_oval(5,5,15,15,outline="",fill=BG)
+        self.pulse_core=self.live_dot.create_oval(6,6,14,14,outline="",fill=MUTED)
+        self.live=label(live_row,"ОЖИДАНИЕ",13,MUTED,True)
+        self.live.pack(side="left")
         self.content=tk.Frame(area,bg=BG)
         self.content.pack(fill="both",expand=True)
         self.home=tk.Frame(self.content,bg=BG)
@@ -267,7 +323,7 @@ class Dashboard:
         right=tk.Frame(self.home,bg=BG,width=342)
         right.pack(side="right",fill="y",padx=(22,0))
         right.pack_propagate(False)
-        controls=tk.Frame(right,bg=PANEL,padx=16,pady=10,highlightbackground=BORDER,highlightthickness=1)
+        controls=RoundedPanel(right,padx=16,pady=10)
         controls.pack(fill="x")
         controls.columnconfigure(1,weight=1)
         label(controls,"Вещание",20,FG,True).grid(row=0,column=0,sticky="w",pady=(0,6))
@@ -291,7 +347,7 @@ class Dashboard:
                 w=ttk.Entry(controls,textvariable=self.values[index],width=15)
                 w.grid(row=row,column=1,sticky="ew")
             self.inputs.append(w)
-        access=tk.Frame(right,bg=PANEL,padx=16,pady=10,highlightbackground=BORDER,highlightthickness=1)
+        access=RoundedPanel(right,padx=16,pady=10)
         access.pack(fill="x",pady=(14,0))
         ah=tk.Frame(access,bg=PANEL)
         ah.pack(fill="x")
@@ -300,7 +356,7 @@ class Dashboard:
         label(access,"Роль слушателя",13,MUTED).pack(fill="x",pady=(8,4))
         self.roles=ttk.Combobox(access,textvariable=self.role,state="readonly",values=list(studio.roles))
         self.roles.pack(fill="x")
-        linkbox=tk.Frame(access,bg=WELL,padx=10,pady=9)
+        linkbox=RoundedPanel(access,bg=WELL,padx=10,pady=9,radius=10,border=None)
         linkbox.pack(fill="x",pady=(8,0))
         label(linkbox,textvariable=studio.link,size=12,color=MUTED,wraplength=275,justify="left").pack(fill="x")
         links=tk.Frame(access,bg=PANEL)
@@ -325,13 +381,16 @@ class Dashboard:
         self.artist.pack(fill="x",pady=(3,0))
         self.graph=tk.Canvas(center,bg=BG,height=35,highlightthickness=0,width=20)
         self.graph.pack(fill="x",pady=(13,9))
+        self.graph.bind("<ButtonPress-1>",self.seek_press)
+        self.graph.bind("<B1-Motion>",self.seek_move)
+        self.graph.bind("<ButtonRelease-1>",self.seek_release)
         act=tk.Frame(center,bg=BG)
         act.pack(fill="x")
         self.next=button(act,"Следующий  ›",self.skip)
         self.next.pack(side="right",padx=(10,0))
         self.play=button(act,"▶   Начать эфир",self.toggle,True)
         self.play.pack(fill="x")
-        upcoming=tk.Frame(center,bg=PANEL,padx=14,pady=12,highlightbackground=BORDER,highlightthickness=1)
+        upcoming=RoundedPanel(center,padx=14,pady=12)
         upcoming.pack(fill="x",pady=(18,2))
         label(upcoming,"♫",21,RED,True).pack(side="left",padx=(0,12))
         meta=tk.Frame(upcoming,bg=PANEL)
@@ -388,8 +447,7 @@ class Dashboard:
         s=self.s
         station=title=="Станции"
         library=title=="Медиатека"
-        w=self.popup=tk.Frame(self.content,bg=PANEL,padx=20,pady=18,
-                              highlightbackground=BORDER,highlightthickness=1)
+        w=self.popup=RoundedPanel(self.content,padx=20,pady=18)
         w.pack(fill="both",expand=True)
         heading=tk.Frame(w,bg=PANEL)
         heading.pack(fill="x")
@@ -621,6 +679,52 @@ class Dashboard:
         query.trace_add("write",search_changed if library else refresh)
         refresh()
 
+    def seek_fraction(self,x,duration):
+        return max(0,min(1,(x-5)/max(1,self.graph.winfo_width()-10)))*duration
+
+    def seek_press(self,event):
+        m=self.s.monitor
+        snap=m.seek_control.snapshot()
+        if event.y>20 or not m.started or not m.track or not snap["seekable"] or self.s.skip.is_set():
+            return
+        duration=m.track.duration
+        self.seek_preview=(snap["seek_id"],duration,self.seek_fraction(event.x,duration))
+        self.draw(self.seek_preview[2],duration)
+
+    def seek_move(self,event):
+        if self.seek_preview:
+            token,duration,_=self.seek_preview
+            self.seek_preview=(token,duration,self.seek_fraction(event.x,duration))
+            self.draw(self.seek_preview[2],duration)
+
+    def seek_release(self,event):
+        if not self.seek_preview:
+            return
+        token,duration,_=self.seek_preview
+        self.seek_preview=None
+        position=self.seek_fraction(event.x,duration)
+        s=self.s
+        code=(s.mobile.request_seek(token,position) if s.mobile else
+              409 if s.skip.is_set() or not s.monitor.started else
+              s.monitor.seek_control.request(token,position))
+        s.status.set("Перемотка: "+clock(position) if code==202 else "Перемотка сейчас недоступна")
+
+    def pulse(self,live):
+        # Only a tiny retained canvas animates; the layout is not refreshed.
+        if not live and getattr(self,"pulse_live",None) is False:
+            return
+        self.pulse_live=live
+        if live:
+            phase=(1+math.sin(time.monotonic()*math.tau/1.6))/2
+            r=5+4*phase
+            self.live_dot.coords(self.pulse_ring,10-r,10-r,10+r,10+r)
+            color="#%02x%02x%02x"%(round(56+75*(1-phase)),round(33+20*(1-phase)),round(41+18*(1-phase)))
+            self.live_dot.itemconfigure(self.pulse_ring,fill=color,state="normal")
+            self.live_dot.itemconfigure(self.pulse_core,fill=RED)
+        else:
+            self.live_dot.itemconfigure(self.pulse_ring,state="hidden")
+            self.live_dot.itemconfigure(self.pulse_core,fill=MUTED)
+
     def geometry_changed(self, event):
         # A toplevel bind also receives Configure events from its children.
         # Only the main window moving/resizing should suspend the visual refresh.
@@ -728,7 +832,8 @@ class Dashboard:
         liked=p and t and key(t) in p.favorites
         configure_changed(self.heart,text="♥" if liked else "♡",style="Favorite.TButton" if liked else "Action.TButton")
         configure_changed(self.station,text=station_title(s.artists,name)+" Radio" if name else "ArtistRadio")
-        configure_changed(self.live,text="●  В ЭФИРЕ" if live else "●  ОЖИДАНИЕ",fg=RED if live else MUTED)
+        configure_changed(self.live,text="В ЭФИРЕ" if live else "ОЖИДАНИЕ",fg=RED if live else MUTED)
+        self.pulse(live)
         configure_changed(self.connected,text="●  Icecast" if live else "○  Icecast",fg=GREEN if live else MUTED)
         configure_changed(self.message,text=s.status.get()[:85])
         configure_changed(self.elapsed,text="В эфире  "+clock(time.monotonic()-m.started) if live else "0:00")
@@ -739,4 +844,10 @@ class Dashboard:
         configure_changed(self.future,text=" — ".join([queue[0]["artist"],queue[0]["title"]]) if queue else "—")
         if self.section=="Эфир":
             self.paint(t or (tracks[0] if tracks else None))
-            self.draw(snap.get("position",m.frames/RATE),(t.duration or 0) if t else 0)
+            seek=m.seek_control.snapshot()
+            enabled=live and seek["seekable"] and not s.skip.is_set()
+            configure_changed(self.graph,cursor="hand2" if enabled else "")
+            if self.seek_preview and (self.seek_preview[0]!=seek["seek_id"] or not enabled):
+                self.seek_preview=None
+            position=self.seek_preview[2] if self.seek_preview else snap.get("position",m.frames/RATE)
+            self.draw(position,(t.duration or 0) if t else 0)

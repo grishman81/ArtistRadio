@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from src.mobile_page import PAGE
+from src.streaming.direct import SeekControl
 
 
 def key(track):
@@ -129,11 +130,12 @@ def station_title(groups, name):
 
 
 class Mobile:
-    def __init__(self, host, root, artists, artist, port, mount, skip, web_port=8788, *, token=None, database=None, roles=None):
+    def __init__(self, host, root, artists, artist, port, mount, skip, web_port=8788, *, token=None, database=None, roles=None, seek_control=None):
         address = ipaddress.IPv4Address(host)
         if not address.is_private or address.is_unspecified or address.is_multicast:
             raise ValueError("Укажи локальный IPv4 компьютера")
         self.root, self.skip = root, skip
+        self.seek_control=seek_control or SeekControl()
         self.lock = threading.Lock()
         self.token = token or secrets.token_urlsafe(18)
         self.roles = roles or {"admin": self.token}
@@ -281,6 +283,20 @@ class Mobile:
             self.persist_queue()
             return 202
 
+    def request_seek(self,token,position):
+        with self.lock:
+            if (not self.live() or self.state["fade"] or self.skip.is_set()
+                    or self.pending is not None or self.immediate or self.inflight):
+                return 409
+            return self.seek_control.request(token,position)
+
+    def seek_to(self,frames):
+        with self.lock:
+            self.frames=frames
+            self.fade_end=0
+            self.state.update(position=frames/self.rate,fade=False)
+            self.updated=time.monotonic()
+
     def queue_version(self):
         return hashlib.sha256("".join(self.requests).encode()).hexdigest()[:20]
 
@@ -352,7 +368,8 @@ class Mobile:
             return dict(self.state, queue=queue + auto, live=self.live(),
                         active=self.active, pending=self.pending, switch_error=self.switch_error,
                         favorites_version=self.fav_version, save_error=self.save_error,
-                        failed_requests=self.failed_requests, version=self.queue_version())
+                        failed_requests=self.failed_requests, version=self.queue_version(),
+                        **self.seek_control.snapshot())
 
     def _thumbnail(self, station, album=False):
         if not self.database:
@@ -445,6 +462,7 @@ class Mobile:
             self.state.update(current=info(track), queue=[info(upcoming)], position=0,
                               fade=bool(self.fade_end))
             self.history.appendleft(self.state["current"])
+            self.seek_control.begin(track.duration,ready=not bool(tail))
             self.updated = time.monotonic()
 
     def advance(self, frames):
@@ -460,6 +478,7 @@ class Mobile:
     def close(self):
         with self.lock:
             self.closed = True
+            self.seek_control.reset()
             self.persist_queue()
         self.server.shutdown()
         self.server.server_close()
@@ -585,6 +604,10 @@ class Handler(BaseHTTPRequestHandler):
         if url.path in ("/album", "/enqueue-folder", "/remove", "/move", "/clear"):
             code, result = self.server.player.edit_queue(url.path, parse_qs(url.query))
             return self.send(code, json.dumps(result).encode())
+        if url.path=="/seek":
+            query=parse_qs(url.query)
+            return self.send(self.server.player.request_seek(
+                query.get("id",[""])[0],query.get("position",[""])[0]))
         if url.path not in ("/next", "/station", "/play", "/enqueue"):
             return self.send(403)
         p = self.server.player
@@ -629,8 +652,9 @@ class Handler(BaseHTTPRequestHandler):
             result["role"] = role
             result["stream"] = "/listen"
             if role != "admin":
-                for field in ("version","favorites_version","pending","switch_error","save_error","failed_requests"):
+                for field in ("version","favorites_version","pending","switch_error","save_error","failed_requests","seek_id"):
                     result.pop(field, None)
+                result["seekable"]=False
                 result["queue"] = []
         elif url.path == "/favorites":
             with p.lock:

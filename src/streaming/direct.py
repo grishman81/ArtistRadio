@@ -1,17 +1,86 @@
 """One continuous stereo MP3 encoder, independent of the desktop sound card."""
 import base64
+import math
+import secrets
 import random
 import re
 import socket
 import subprocess as sp
-from contextlib import contextmanager, closing
-from threading import Thread
+from contextlib import contextmanager, closing, ExitStack
+from threading import Thread, Lock
 
 import numpy as np
 
 RATE = 44100
 BLOCK = RATE // 10
 FLAGS = getattr(sp, "CREATE_NO_WINDOW", 0)
+
+
+class SeekControl:
+    """One pending seek for the current playback instance, not a file/path."""
+    def __init__(self):
+        self.lock=Lock()
+        self.reset()
+
+    def reset(self):
+        with self.lock:
+            self.token=secrets.token_hex(12)
+            self.duration=0
+            self.ready=False
+            self.pending=None
+            self.working=False
+            self.revision=0
+
+    def begin(self,duration,ready=True):
+        with self.lock:
+            self.token=secrets.token_hex(12)
+            self.duration=duration if duration and math.isfinite(duration) and duration>0 else 0
+            self.ready=ready
+            self.pending=None
+            self.working=False
+            self.revision+=1
+
+    def set_ready(self,ready):
+        with self.lock:
+            self.ready=ready
+            if not ready:
+                self.pending=None
+
+    def snapshot(self):
+        with self.lock:
+            return dict(seek_id=self.token,seek_revision=self.revision,
+                        seekable=bool(self.duration and self.ready and not self.working
+                                      and self.pending is None))
+
+    def request(self,token,position):
+        try:
+            position=float(position)
+        except (ValueError,TypeError):
+            return 400
+        if not math.isfinite(position):
+            return 400
+        with self.lock:
+            if (token!=self.token or not self.duration or not self.ready
+                    or self.working or self.pending is not None):
+                return 409
+            if not 0<=position<=self.duration:
+                return 400
+            self.pending=min(position,max(0,self.duration-.10))
+            return 202
+
+    def take(self):
+        with self.lock:
+            position=self.pending
+            self.pending=None
+            if position is not None:
+                self.working=True
+            return position
+
+    def finish(self,success):
+        with self.lock:
+            self.working=False
+            if success:
+                self.revision+=1
 
 
 @contextmanager
@@ -52,6 +121,15 @@ def read_pcm(stream, frames):
 
 def program(tracks, seconds, notice, stop, skip, mobile=None, monitor=None):
     """Hold only a tail and a head, not an entire song or library."""
+    control=(getattr(mobile,"seek_control",None) or getattr(monitor,"seek_control",None))
+    try:
+        yield from _program(tracks,seconds,notice,stop,skip,mobile,monitor,control)
+    finally:
+        if control:
+            control.reset()
+
+
+def _program(tracks, seconds, notice, stop, skip, mobile, monitor, control):
     tail = np.empty((0, 2), dtype="<i2")
     failed = 0
     order = rotation(tracks)
@@ -80,7 +158,8 @@ def program(tracks, seconds, notice, stop, skip, mobile=None, monitor=None):
         size = int(RATE * fade)
         args = ["-i", str(track.path), "-vn", "-ar", str(RATE),
                 "-ac", "2", "-f", "s16le", "pipe:1"]
-        with process(args, stdout=sp.PIPE) as decoder:
+        with ExitStack() as decoders:
+            decoder=decoders.enter_context(process(args,stdout=sp.PIPE))
             head = read_pcm(decoder.stdout, size or BLOCK)
             if not len(head):
                 notice(f"Пропуск файла: {track.path}")
@@ -110,6 +189,8 @@ def program(tracks, seconds, notice, stop, skip, mobile=None, monitor=None):
                     original = tracks
                     switched = None
                     fallback = None
+            elif control:
+                control.begin(track.duration,ready=not len(tail))
             # Emit completed mixes intact. For ordinary playback keep the next
             # fade window in order, starting at the first unsent PCM frame.
             if len(tail):
@@ -117,17 +198,53 @@ def program(tracks, seconds, notice, stop, skip, mobile=None, monitor=None):
                 pending = head[:0]
             else:
                 pending = head
+            if control:
+                control.set_ready(True)
             while not stop.is_set():
                 if skip.is_set():
+                    if control:
+                        control.set_ready(False)
                     skip.clear()
                     if len(pending) < size:
                         extra = read_pcm(decoder.stdout, size - len(pending))
                         pending = np.concatenate([pending, extra])
                     tail = pending[:size]
                     break
+                position=control.take() if control else None
+                if position is not None:
+                    # Only replace the decoder; keep the encoder, Icecast
+                    # connection, rotation, metadata and queued songs intact.
+                    with ExitStack() as replacement:
+                        try:
+                            candidate=replacement.enter_context(process(
+                                ["-ss",f"{position:.6f}",*args],stdout=sp.PIPE))
+                            new_head=read_pcm(candidate.stdout,size or BLOCK)
+                        except (OSError,ValueError):
+                            new_head=head[:0]
+                        if len(new_head) and not stop.is_set() and not skip.is_set():
+                            decoders.close()
+                            decoders.enter_context(replacement.pop_all())
+                            decoder=candidate
+                            overlap=min(BLOCK,len(pending),len(new_head))
+                            if overlap:
+                                new_head=blend(pending[:overlap],new_head)
+                            pending=new_head
+                            frames=round(position*RATE)
+                            if monitor:
+                                monitor.seek_to(frames)
+                            if mobile:
+                                mobile.seek_to(frames)
+                            control.finish(True)
+                            notice(f"{track.artist} — {track.title}")
+                        else:
+                            control.finish(False)
+                            if not stop.is_set() and not skip.is_set():
+                                notice("Не удалось перемотать трек")
                 if len(pending) <= size:
                     data = read_pcm(decoder.stdout, size or BLOCK)
                     if not len(data):
+                        if control:
+                            control.set_ready(False)
                         tail = pending
                         break
                     pending = np.concatenate([pending, data])

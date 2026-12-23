@@ -161,6 +161,41 @@ class DashboardTests(unittest.TestCase):
             finally:
                 root.destroy()
 
+    @unittest.skipUnless(os.name=="nt" or os.environ.get("DISPLAY"),"requires desktop display")
+    def test_rounded_controls_and_seek_gesture(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from src.studio import Studio
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,LOCALAPPDATA=tmp):
+            root=tk.Tk()
+            try:
+                s=Studio(root)
+                d=s.dashboard
+                root.update_idletasks()
+                style=ttk.Style(root)
+                for b in (d.play,d.copy,d.scan,*d.nav.values()):
+                    st=b.cget("style")
+                    self.assertTrue(style.layout(st)[0][0].startswith("Studio."))
+                    self.assertEqual(style.lookup(st,"background",("active",)),
+                                     style.lookup(st,"background",("pressed",)))
+                track=Track(path=Path(tmp)/"Test.mp3",artist="A",duration=120)
+                s.monitor.begin(track,track)
+                s.monitor.accept(np.zeros((4410,2),dtype=np.int16))
+                s.monitor.seek_control.begin(120)
+                left=SimpleNamespace(x=5,y=8)
+                middle=SimpleNamespace(x=d.graph.winfo_width()/2,y=8)
+                d.seek_press(left)
+                d.seek_move(middle)
+                d.seek_release(middle)
+                self.assertAlmostEqual(s.monitor.seek_control.take(),60)
+                s.monitor.seek_control.finish(True)
+                d.pulse(True)
+                self.assertEqual(d.live_dot.itemcget(d.pulse_ring,"state"),"normal")
+                d.pulse(False)
+                self.assertEqual(d.live_dot.itemcget(d.pulse_ring,"state"),"hidden")
+            finally:
+                root.destroy()
+
     def test_cover(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

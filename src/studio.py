@@ -11,7 +11,7 @@ from src.library.metadata import MetadataReader
 from src.studio_db import StudioDB
 from src.streaming.direct import broadcast
 from src.mobile import Mobile, group_stations, station_title
-from src.dashboard import Dashboard, Monitor, theme
+from src.dashboard import Dashboard, Monitor, theme, dark_caption, PANEL
 from src.studio_access import (forget_password, load_password, qr_matrix,
                                save_password, secret_file)
 from src.studio_settings import FIELDS, player_token, read_settings, save_settings, profile, write_atomic
@@ -218,6 +218,8 @@ class Studio:
         self.close_qr()
         dialog = self.qr_window = tk.Toplevel(self.window)
         dialog.title("ArtistRadio • " + self.access.get())
+        dialog.configure(bg=PANEL)
+        dialog.after_idle(lambda:dark_caption(dialog))
         dialog.transient(self.window)
         dialog.protocol("WM_DELETE_WINDOW", self.close_qr)
         scale = max(4, min(9, (dialog.winfo_screenheight()-180)//(len(rows)+8)))
@@ -358,7 +360,8 @@ class Studio:
             try:
                 keys = {role: player_token(role=role) for role in self.roles.values()}
                 self.mobile = Mobile(host, self.root, self.artists, artist, port, mount, self.skip,
-                                     token=keys["admin"], roles=keys, database=self.database)
+                                     token=keys["admin"], roles=keys, database=self.database,
+                                     seek_control=self.monitor.seek_control)
                 self.update_link()
             except (OSError, ValueError) as exc:
                 self.mobile = None
