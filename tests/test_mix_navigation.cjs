@@ -3,7 +3,7 @@ const src=fs.readFileSync(require('node:path').join(__dirname,'../src/mobile_pag
 function setup(search='', hash='#admin', session={}, stored={}, options={}){
  const calls=[],keys={...session},loc={hostname:'127.0.0.1',protocol:'http:',search,hash,href:'http://127.0.0.1/'+search};
  loc.replace=path=>{loc.href=path;loc.hash='';loc.search=path.split('?')[1]||''};
- const book={}; const cookies={...options.cookies}; let allowMix=true, mainActive='aaaa', mainFade=false;
+ const book={}; const cookies={...options.cookies}; let allowMix=true, mainActive='aaaa', mainFade=false,repeatMode='station';
  class El{
   constructor(tag='div'){this.tag=tag;this.children=[];this.dataset={};this.style={setProperty(){},removeProperty(k){if(k==='font-size')delete this.fontSize}};this.clientWidth=300;this._classes=new Set();this.classList={add:(...x)=>x.forEach(v=>this._classes.add(v)),remove:(...x)=>x.forEach(v=>this._classes.delete(v)),toggle:(x,on)=>on===undefined?(this._classes.has(x)?!this._classes.delete(x):(this._classes.add(x),true)):(on?(this._classes.add(x),true):(this._classes.delete(x),false)),contains:x=>this._classes.has(x)};this.value='';this.textContent='';this.paused=true;this.ended=false;this.error=null;this.isConnected=true}
   get scrollHeight(){const f=parseFloat(this.style.fontSize||'48');return Math.max(1,Math.ceil(this.textContent.length*f*.52/this.clientWidth))*f*1.13}
@@ -11,10 +11,11 @@ function setup(search='', hash='#admin', session={}, stored={}, options={}){
   append(...x){this.children.push(...x)} replaceChildren(...x){this.children=x} insertBefore(a,b){this.children.splice(this.children.indexOf(b),0,a)} insertAdjacentHTML(){} setAttribute(k,v){this[k]=v} addEventListener(){} querySelector(s){return this.children.find(x=>x.classList?.contains(s.slice(1)))||null} querySelectorAll(){return []} showModal(){this.open=true} close(){if(this.open){this.open=false;this.onclose?.()}} removeAttribute(s){delete this[s]} load(){this.paused=true} pause(){this.paused=true;this.onpause?.()} play(){this.paused=false;this.onplaying?.();return Promise.resolve()}
  }
  const get=k=>book[k]??=new El();const allCards=()=>get('list').children.find(x=>x.classList.contains('cards'))?.children||[];
+ get('eq').children=Array.from({length:6},()=>new El());
  const doc={body:new El(),hidden:false,getElementById:get,querySelector:s=>get(s),querySelectorAll:s=>s==='.card'?allCards():[],createElement:t=>new El(t),addEventListener(){}};
  const rows=[{id:'mix',name:'ArtistRadio MIX',category:'Прямой эфир',channel:'mix',count:12},{id:'aaaa',name:'A',count:1},{id:'bbbb',name:'B',count:1}];
  const storage={...keys,removeItem(k){delete this[k]}};
- const status=(mix,admin)=>({role:mix?'guest':admin?'admin':'guest',station_picker:admin,live:mix?allowMix:true,running:allowMix,station:mix?'ArtistRadio MIX':mainActive==='aaaa'?'A Radio':'B Radio',current:{title:mix?'Random':'Song',artist:'Test',album_tag:mix?'Mix Album':'',duration:60},queue:[],position:10,seekable:!mix&&admin,seek_id:'seek',active:mix?undefined:mainActive,main_active:admin?mainActive:undefined,main_live:admin?true:undefined,main_pending:null,main_fade:mainFade,mix_live:admin?allowMix:undefined,mix_running:admin?allowMix:undefined});
+ const status=(mix,admin)=>({role:mix?'guest':admin?'admin':'guest',station_picker:admin,live:mix?allowMix:true,running:allowMix,station:mix?'ArtistRadio MIX':mainActive==='aaaa'?'A Radio':'B Radio',repeat:mix?'station':repeatMode,repeat_next:!mix&&repeatMode==='one',current:{title:mix?'Random':'Song',artist:'Test',album_tag:mix?'Mix Album':'',duration:60},queue:[],position:10,seekable:!mix&&admin,seek_id:'seek',active:mix?undefined:mainActive,main_active:admin?mainActive:undefined,main_live:admin?true:undefined,main_pending:null,main_fade:mainFade,mix_live:admin?allowMix:undefined,mix_running:admin?allowMix:undefined});
  const local={...stored,removeItem(k){delete this[k]}};
  const ctx=vm.createContext({document:doc,location:loc,history:{replaceState(a,b,path){loc.search=path.split('?')[1]||'';loc.hash='';loc.href=path}},sessionStorage:storage,localStorage:local,getComputedStyle:e=>({fontSize:e.style.fontSize||'48px',lineHeight:(parseFloat(e.style.fontSize||'48')*1.13)+'px'}),window:{addEventListener(){}},navigator:{standalone:!!options.standalone},performance,AbortController,URL,URLSearchParams,Math,console,confirm:()=>true,setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){},fetch:async(url,opt)=>{
   calls.push([url,opt.method,opt.headers['X-ArtistRadio']]);const u=new URL(url,'http://127.0.0.1'),mix=u.searchParams.get('channel')==='mix',scope=opt.headers['X-ArtistRadio-Scope'],header=opt.headers['X-ArtistRadio'],key=header||cookies[scope],admin=key==='admin';
@@ -22,7 +23,7 @@ function setup(search='', hash='#admin', session={}, stored={}, options={}){
   if(u.pathname==='/auth/session'){
    if(header==='admin'&&scope==='main'||header==='mix-only'&&scope==='mix'){cookies[scope]=header;code=204}else code=403
   }else if(u.pathname==='/auth/logout'){delete cookies.main;delete cookies.mix;code=204}
-  else if(u.pathname==='/status'){if(!key||key==='mix-only'&&!mix||key==='invalid')code=403;else body=status(mix,admin)}else if(u.pathname==='/stations')body=rows;else if(u.pathname==='/station'){assert(!mix);assert(admin);mainActive=u.searchParams.get('id');code=202}else if(u.pathname==='/portrait'||u.pathname==='/cover')code=404;else if(u.pathname==='/favorites')body={songs:[],version:'1'};return {ok:code<400,status:code,json:async()=>body};
+  else if(u.pathname==='/status'){if(!key||key==='mix-only'&&!mix||key==='invalid')code=403;else body=status(mix,admin)}else if(u.pathname==='/spectrum')body={levels:[.1,.8,.2,.4,.6,.3]};else if(u.pathname==='/repeat'){assert(admin&&!mix);repeatMode=u.searchParams.get('mode');body={repeat:repeatMode}}else if(u.pathname==='/stations')body=rows;else if(u.pathname==='/station'){assert(!mix);assert(admin);mainActive=u.searchParams.get('id');code=202}else if(u.pathname==='/portrait'||u.pathname==='/cover')code=404;else if(u.pathname==='/favorites')body={songs:[],version:'1'};return {ok:code<400,status:code,json:async()=>body};
  }});
  vm.runInContext(src,ctx);const run=code=>vm.runInContext(code,ctx);
  return{run,calls,loc,book,allCards,storage,local,cookies,get,doc,stopMix(){allowMix=false},startMix(){allowMix=true},setFade(v){mainFade=v}};
@@ -65,7 +66,26 @@ const flush=()=>new Promise(r=>setImmediate(r));
  assert.equal(mixHome.cookies.mix,'mix-only');assert.equal(mixHome.local.arScope,'mix');assert.equal(mixHome.loc.href,'/?channel=mix')
  const mixReopened=setup('','',{},mixHome.local,{standalone:true,cookies:mixHome.cookies});await flush()
  assert.equal(mixReopened.run('channel'),'mix');assert.equal(mixReopened.doc.body.dataset.role,'guest');assert.equal(mixReopened.doc.body.dataset.stationPicker,'false')
+ const repeated=setup();await flush()
+ assert.equal(repeated.get('repeat').disabled,false)
+ assert.match(repeated.get('repeat')['aria-label'],/Повтор станции/)
+ await repeated.get('repeat').onclick();await flush()
+ assert.match(repeated.get('repeat')['aria-label'],/Повтор трека/)
+ assert.equal(repeated.get('upTitle').textContent,'Song')
+ await repeated.get('repeat').onclick();await flush()
+ assert.match(repeated.get('repeat')['aria-label'],/Повтор станции/)
+ repeated.run('playLive()');await flush();await repeated.run('pollSpectrum()');await flush()
+ assert(repeated.doc.body.classList.contains('playing'))
+ assert.equal(repeated.get('eq').children[1].style.transform,'scaleY(0.8200000000000001)')
+ repeated.run('pauseLocal()')
+ assert.equal(repeated.get('eq').children[1].style.transform,'scaleY(0.1)')
+ assert.equal(repeated.doc.body.classList.contains('playing'),false)
+ const prevCount=repeated.calls.length;await repeated.run('pollSpectrum()');assert.equal(repeated.calls.length,prevCount)
+ assert.equal(guest.get('repeat').disabled,true)
+ assert.equal(mixReopened.get('repeat').disabled,true)
+ console.log('PASS: repeat modes, actual spectrum rendering, pause and role restrictions')
  console.log('PASS: standalone login, saved session, invalid key, logout, legacy migration and MIX scope');
  console.log('PASS: MIX pinned and marked; two-way local tuning; main station POST only when selecting another station; pause respected; stopped MIX; scoped tokens, quality switching and persistence, full title and actual album');
 })().catch(e=>{console.error(e);process.exit(1)})
+
 

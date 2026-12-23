@@ -5,6 +5,7 @@ import secrets
 import random
 import re
 import socket
+import time
 import subprocess as sp
 from contextlib import contextmanager, closing, ExitStack
 from threading import Thread, Lock
@@ -14,6 +15,47 @@ import numpy as np
 RATE = 44100
 BLOCK = RATE // 10
 FLAGS = getattr(sp, "CREATE_NO_WINDOW", 0)
+
+
+class SpectrumMeter:
+    """Six frequency bands from the mixed stereo PCM, before MP3 encoding."""
+    EDGES = (35, 100, 250, 630, 1600, 4000, 16000)
+
+    def __init__(self):
+        self.lock = Lock()
+        self.levels = (0.,) * 6
+        self.updated = 0.
+        self.window = None
+        self.band_slices = None
+
+    def reset(self):
+        with self.lock:
+            self.levels = (0.,) * 6
+            self.updated = 0.
+
+    def accept(self, pcm):
+        n = len(pcm)
+        if n < 128:
+            return
+        if self.window is None or len(self.window) != n:
+            self.window = np.hanning(n).astype(np.float32)
+            bins = np.fft.rfftfreq(n, 1/RATE)
+            self.band_slices = [slice(np.searchsorted(bins, lo), np.searchsorted(bins, hi))
+                                for lo, hi in zip(self.EDGES, self.EDGES[1:])]
+            self.normalizer = 2.0 / (n * float(np.sum(self.window**2)))
+        stereo = pcm.astype(np.float32) / 32768.
+        power = np.mean(np.abs(np.fft.rfft(stereo*self.window[:, None], axis=0))**2, axis=1)
+        db = [10*math.log10(max(1e-12, float(power[b].sum())*self.normalizer))
+              for b in self.band_slices]
+        levels = [max(0., min(1., (value+66)/52)) for value in db]
+        with self.lock:
+            self.levels = tuple(round(v if v>=old else old*.45+v*.55, 3)
+                                for old,v in zip(self.levels, levels))
+            self.updated = time.monotonic()
+
+    def snapshot(self):
+        with self.lock:
+            return list(self.levels if time.monotonic()-self.updated < 1.0 else (0.,)*6)
 
 
 class SeekControl:
@@ -136,6 +178,7 @@ def _program(tracks, seconds, notice, stop, skip, mobile, monitor, control):
     upcoming = next(order, None)
     switched = None
     original = tracks
+    manual_skip = False
     while upcoming is not None:
         # Select a new rotation without closing the encoder or Icecast connection.
         request = mobile.requested_station() if mobile and switched is None else None
@@ -145,9 +188,14 @@ def _program(tracks, seconds, notice, stop, skip, mobile, monitor, control):
             order = rotation(tracks)
             upcoming = next(order)
             failed = 0
-        # A listener request temporarily overrides rotation, never the station.
-        selected = mobile.take_track() if mobile and switched is None else None
-        if selected is not None:
+        # Natural endings can repeat the current track. Explicit Next, Play
+        # and station changes take priority; queued requests are not consumed.
+        repeat = (mobile.repeat_track() if mobile and switched is None
+                  and not manual_skip and hasattr(mobile, "repeat_track") else None)
+        selected = mobile.take_track() if mobile and switched is None and repeat is None else None
+        if repeat is not None:
+            track = repeat
+        elif selected is not None:
             track = selected
         else:
             track = upcoming
@@ -163,6 +211,9 @@ def _program(tracks, seconds, notice, stop, skip, mobile, monitor, control):
             head = read_pcm(decoder.stdout, size or BLOCK)
             if not len(head):
                 notice(f"Пропуск файла: {track.path}")
+                if repeat is not None:
+                    mobile.repeat_failed()
+                    continue
                 if selected is not None:
                     mobile.track_failed()
                     continue
@@ -180,6 +231,7 @@ def _program(tracks, seconds, notice, stop, skip, mobile, monitor, control):
             if selected is not None and len(tracks) > 1 and upcoming.path == track.path:
                 upcoming = next(order)
             failed = 0
+            manual_skip = False
             notice(f"{track.artist} — {track.title}")
             if monitor:
                 monitor.begin(track, upcoming)
@@ -205,6 +257,7 @@ def _program(tracks, seconds, notice, stop, skip, mobile, monitor, control):
                     if control:
                         control.set_ready(False)
                     skip.clear()
+                    manual_skip = True
                     if len(pending) < size:
                         extra = read_pcm(decoder.stdout, size - len(pending))
                         pending = np.concatenate([pending, extra])
@@ -289,6 +342,9 @@ def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, ski
     ) as encoder:
         errors = []
         qualities = getattr(mobile, "quality_streams", None)
+        meter = getattr(mobile, "spectrum", None)
+        if meter is not None:
+            meter.reset()
         if qualities is not None:
             qualities.begin(bitrate)
 
@@ -313,14 +369,19 @@ def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, ski
                         encoder.stdin.write(pcm)
                         if qualities is not None:
                             qualities.publish(pcm)
+                        if meter is not None:
+                            meter.accept(block)
                         if monitor:
                             monitor.accept(block)
                         if mobile:
                             mobile.advance(len(block))
         finally:
+            if meter is not None:
+                meter.reset()
             if qualities is not None:
                 qualities.end()
             encoder.kill()
             pump.join()
             if errors:
                 raise errors[0]
+

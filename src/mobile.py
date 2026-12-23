@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from src.mobile_page import PAGE
 from src.mobile_pwa import MANIFEST, SESSION_AGE, SESSION_COOKIES, icon_png, issue_session, session_valid
-from src.streaming.direct import SeekControl, broadcast
+from src.streaming.direct import SeekControl, SpectrumMeter, broadcast
 from src.streaming.quality import QUALITIES, QualityStreams, QualityUnavailable
 
 
@@ -150,6 +150,7 @@ class MixChannel:
         self.port, self.mount, self.bitrate, self.fade = port, mount, bitrate, fade
         self.stop = threading.Event()
         self.quality_streams = QualityStreams()
+        self.spectrum = SpectrumMeter()
         self.skip = threading.Event()  # Never exposed to control endpoints.
         self.lock = threading.Lock()
         self.thread = None
@@ -236,6 +237,7 @@ class Mobile:
             raise ValueError("Укажи локальный IPv4 компьютера")
         self.root, self.skip = root, skip
         self.quality_streams = QualityStreams()
+        self.spectrum = SpectrumMeter()
         self.seek_control=seek_control or SeekControl()
         self.lock = threading.Lock()
         self.token = token or secrets.token_urlsafe(18)
@@ -291,6 +293,7 @@ class Mobile:
         for _, row in self.folder_catalog.search:
             row["album_id"] = self.album_ids[id(self.tracks[row["id"]])]
         self.pending = None
+        self.repeat_one = False
         self.switch_error = None
         self.thumbnail = lru_cache(maxsize=100)(self._thumbnail)
         self.history = deque(maxlen=40)
@@ -307,6 +310,7 @@ class Mobile:
         with self.lock:
             self.active = next((uid for uid,name in self.stations.items() if name==artist),None)
             self.pending = self.switch_error = None
+            self.repeat_one = False
             self.updated = None
             self.state.update(station=station_title(self.artists,artist)+" Radio",
                               current=None,queue=[],position=0,fade=False)
@@ -314,9 +318,11 @@ class Mobile:
 
     def stop_main(self):
         self.quality_streams.end()
+        self.spectrum.reset()
         with self.lock:
             self.updated = None
             self.pending = self.switch_error = None
+            self.repeat_one = False
             for uid in reversed([k for k in (self.inflight,self.immediate) if k]):
                 if uid not in self.requests:
                     self.requests.appendleft(uid)
@@ -482,6 +488,26 @@ class Mobile:
             self.persist_queue()
             return 200, {}
 
+    def set_repeat(self, mode):
+        if mode not in ("one", "station"):
+            return 400
+        with self.lock:
+            if not self.live() or not self.state["current"] or self.pending is not None:
+                return 409
+            self.repeat_one = mode == "one"
+            return 200
+
+    def repeat_track(self):
+        with self.lock:
+            if (self.repeat_one and self.pending is None and self.immediate is None
+                    and self.inflight is None and not self.skip.is_set()):
+                return self.tracks.get((self.state["current"] or {}).get("id"))
+        return None
+
+    def repeat_failed(self):
+        with self.lock:
+            self.repeat_one = False
+
     def take_track(self):
         with self.lock:
             if self.pending is not None:
@@ -509,6 +535,10 @@ class Mobile:
             if queue and auto and queue[-1]["id"] == auto[0]["id"]:
                 auto = []
             return dict(self.state, queue=queue + auto, live=self.live(),
+                        repeat="one" if self.repeat_one else "station",
+                        repeat_next=bool(self.repeat_one and self.state["current"]
+                                         and self.pending is None and self.immediate is None
+                                         and self.inflight is None and not self.skip.is_set()),
                         active=self.active, pending=self.pending, switch_error=self.switch_error,
                         favorites_version=self.fav_version, save_error=self.save_error,
                         failed_requests=self.failed_requests, version=self.queue_version(),
@@ -594,6 +624,7 @@ class Mobile:
         current = info(track, playing=True)
         with self.lock:
             if switched is not None:
+                self.repeat_one = False
                 self.active = switched
                 self.state["station"] = station_title(self.artists, self.stations[switched]) + " Radio"
                 self.pending = None
@@ -841,6 +872,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403)
         if role != "admin" and not (role == "friend" and url.path == "/enqueue"):
             return self.send(403)
+        if url.path == "/repeat":
+            mode = parse_qs(url.query).get("mode", [""])[0]
+            code = self.server.player.set_repeat(mode)
+            return self.send(code, json.dumps({"repeat": mode}).encode() if code == 200 else b"")
         if url.path == "/favorite":
             query = parse_qs(url.query)
             ids = query.get("id", [])[:50]
@@ -896,6 +931,10 @@ class Handler(BaseHTTPRequestHandler):
         mix = query.get("channel")==["mix"]
         if role == "mix" and not mix:
             return self.send(403)
+        if url.path == "/spectrum":
+            channel = p.mix if mix else p
+            levels = channel.spectrum.snapshot() if channel is not None else [0.] * 6
+            return self.send(200, json.dumps({"levels": levels}, separators=(",",":")).encode())
         if mix:
             if url.path == "/status":
                 result = p.mix.snapshot() if p.mix else dict(station="ArtistRadio MIX",
@@ -993,4 +1032,5 @@ class Handler(BaseHTTPRequestHandler):
         else:
             return self.send(404)
         self.send(200, json.dumps(result).encode())
+
 

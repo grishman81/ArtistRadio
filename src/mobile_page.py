@@ -166,12 +166,13 @@ input{width:100%;padding:12px;border:0;border-radius:10px;font:inherit;margin:10
 .trail{flex-wrap:wrap}
 .trail b{max-width:100%}
 .albumAdd{width:100%;border-radius:12px;background:#ff776817;margin:4px 0 12px}
-body:not([data-role="admin"]) :is(#heart,#next,#queue,#up,#past,#stations,.albumAdd,.songActions button.playNow),
+body:not([data-role="admin"]) :is(#heart,#next,#queue,#up,#past,#repeat,#stations,.albumAdd,.songActions button.playNow),
 body:not([data-role]) :is(#library,#search,#more),body[data-role="guest"] :is(#library,#search){display:none}
-body[data-channel="mix"] :is(#heart,#next,#queue,#up,#past,#stations,#library,#search){display:none}
+body[data-channel="mix"] :is(#heart,#next,#queue,#up,#past,#repeat,#stations,#library,#search){display:none}
 body[data-station-picker="true"] #stations{display:flex}
 body:not([data-role="admin"]) main>section{justify-content:center;gap:0}
 main>section{display:grid;grid-template-columns:1fr 1fr 1fr 1fr 1fr;justify-items:center;gap:0}
+main>section #repeat{grid-column:1;color:var(--accent)}
 main>section #past{grid-column:2}
 main>section #play{grid-column:3}
 main>section #next{grid-column:4}
@@ -189,14 +190,15 @@ nav #qualityMenu button{flex:none;flex-direction:row;justify-content:space-betwe
 #glow:after{content:'';position:absolute;inset:0;background:radial-gradient(ellipse at 20% 65%,var(--tone,#b36165),transparent 65%);opacity:0;pointer-events:none}
 body.playing #glow:after{animation:ambient-breathe 12s ease-in-out infinite alternate}
 @keyframes ambient-breathe{from{opacity:.04}to{opacity:.22}}
-#live .eq{display:none;align-items:center;gap:2px;height:12px;margin-left:8px;vertical-align:middle}
-body.playing #live .eq{display:inline-flex}
-#live .eq i{display:block;width:2px;height:10px;background:var(--accent);border-radius:2px;animation:eq-breathe .8s ease-in-out infinite alternate}
-#live .eq i:nth-child(2){animation-delay:-.35s}
-#live .eq i:nth-child(3){animation-delay:-.6s}
-@keyframes eq-breathe{from{transform:scaleY(.25)}to{transform:scaleY(1)}}
-body.playing #live.onair:after{content:'';display:inline-block;width:15px;height:12px;margin-left:8px;vertical-align:middle;background:linear-gradient(var(--accent),var(--accent)) left center/3px 55% no-repeat,linear-gradient(var(--accent),var(--accent)) center/3px 100% no-repeat,linear-gradient(var(--accent),var(--accent)) right center/3px 70% no-repeat;animation:eq-breathe .8s ease-in-out infinite alternate}
-@media(prefers-reduced-motion:reduce){body.playing #glow:after,body.playing #live.onair:after,#qualityMenu:not([hidden]){animation:none} }
+#art{transform-origin:50% 50%;animation:cover-breathe 12s ease-in-out infinite;animation-play-state:paused}
+body.playing #art{animation-play-state:running}
+@keyframes cover-breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.027)}}
+#live{min-height:24px;line-height:24px}
+#eq{display:none;align-items:center;gap:3px;height:24px;margin-left:10px;vertical-align:middle}
+body.playing #live.onair #eq{display:inline-flex}
+#eq span{display:block;width:3px;height:22px;border-radius:2px;background:var(--accent);transform:scaleY(.10);transition:transform .19s ease-out}
+@media(min-width:900px) and (min-height:540px){#eq span{width:3.5px;height:24px}}
+@media(prefers-reduced-motion:reduce){body.playing #glow:after,#art,#qualityMenu:not([hidden]){animation:none}#eq span{transition:none}}
 @media(min-width:900px) and (min-height:540px){nav{width:min(100%,900px);justify-self:center;gap:0}nav #quality{flex-direction:row;font-size:16px;gap:12px}}
 
 #login{width:min(92vw,440px);padding:28px;max-height:90svh;overflow:auto}
@@ -210,11 +212,11 @@ body.playing #live.onair:after{content:'';display:inline-block;width:15px;height
 <div id="glow"></div>
 <main>
 <header><span class="row" style="gap:7px"><i data-i="wave"></i>ArtistRadio</span><span class="row"><button id="search" aria-label="Поиск"></button><button id="more" aria-label="Меню"></button></span></header>
-<h1><span id="station">ArtistRadio</span><span id="live">ПОДКЛЮЧЕНИЕ</span></h1>
+<h1><span id="station">ArtistRadio</span><span id="live"><span id="liveText">ПОДКЛЮЧЕНИЕ</span><span id="eq" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></span></span></h1>
 <div id="art"><i data-i="wave"></i></div>
 <div id="details"><section><div class="clip"><h2 id="song">Прямой эфир</h2><p id="artist"></p><p id="album"></p></div><button id="heart" aria-label="Избранное"></button></section>
 <div id="bar"><div id="fill"></div><input id="seek" type="range" min="0" max="0" step="0.1" value="0" disabled aria-label="Перемотка эфира для всех слушателей"></div><div class="timeline"><small id="elapsed">0:00</small><div class="qualityControls"><small id="fade"></small></div><small id="left"></small></div></div>
-<section><button id="past" aria-label="История"></button><button id="play" aria-label="Слушать" disabled></button><button id="next" aria-label="Следующий трек в эфире" disabled></button><button id="queue" aria-label="Очередь"></button></section>
+<section><button id="repeat" aria-label="Повтор станции" disabled></button><button id="past" aria-label="История"></button><button id="play" aria-label="Слушать" disabled></button><button id="next" aria-label="Следующий трек в эфире" disabled></button><button id="queue" aria-label="Очередь"></button></section>
 <button id="up"><span class="thumb"><i data-i="wave"></i></span><span class="clip"><small>Далее в эфире</small><b id="upTitle">Очередь пуста</b></span></button>
 <nav><button class="active" id="air">Эфир</button><button id="stations">Станции</button><button id="library">Медиатека</button><div class="qualityWrap" id="qualityWrap"><button id="quality" aria-label="Качество звука" aria-expanded="false" aria-controls="qualityMenu">320 kb/s</button><div id="qualityMenu" role="group" aria-label="Выбрать качество звука" hidden><button id="quality128">128 kb/s</button><button id="quality192">192 kb/s</button><button id="quality320">320 kb/s</button></div></div></nav>
 </main>
@@ -237,6 +239,8 @@ const paths={
  search:'M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6',
  more:'M4 12h.2M12 12h.2M20 12h.2',
  heart:'M12 21 3 12C-3 4 7 0 12 7 17 0 27 4 21 12Z',
+ repeat:'M17 2l4 4-4 4M3 11V8a2 2 0 0 1 2-2h16M7 22l-4-4 4-4M21 13v3a2 2 0 0 1-2 2H3',
+ repeatOne:'M17 2l4 4-4 4M3 11V8a2 2 0 0 1 2-2h16M7 22l-4-4 4-4M21 13v3a2 2 0 0 1-2 2H3M11 11l1-1v5',
  past:'M3 4v6h6M3 10a9 9 0 1 1 2 8M12 7v6l4 2',
  play:'M6 3l15 9-15 9Z',pause:'M6 4h4v16H6ZM14 4h4v16h-4Z',
  next:'M4 5l12 7-12 7ZM18 5h2v14h-2Z',queue:'M3 6h18M3 12h18M3 18h12',
@@ -249,7 +253,7 @@ for(const k in paths)if($(k))$(k).insertAdjacentHTML('afterbegin',icon(k))
 window.addEventListener('hashchange',()=>{if(location.hash)location.reload()})
 const localAddress=/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(location.hostname)&&/^[\d.]+$|^localhost$/.test(location.hostname)
 if(location.protocol!=='https:'&&!localAddress){
- $('live').textContent='ОТКРОЙ ССЫЛКУ HTTPS'
+ $('liveText').textContent='ОТКРОЙ ССЫЛКУ HTTPS'
  throw Error('HTTPS required')
 }
 const query=new URLSearchParams(location.search)
@@ -312,7 +316,7 @@ function showLogin(){
  anchor=null;stream=null;data={};favorites={};favVersion=''
  delete document.body.dataset.role;delete document.body.dataset.stationPicker
  $('play').disabled=true;offline()
- $('live').textContent='ТРЕБУЕТСЯ ВХОД'
+ $('liveText').textContent='ТРЕБУЕТСЯ ВХОД'
  $('station').textContent='ArtistRadio';$('song').textContent='Прямой эфир'
  $('artist').textContent='';$('album').textContent=''
  for(const box of [$('art'),document.querySelector('.thumb')]){
@@ -356,6 +360,7 @@ async function logout(){
 }
 let data={},favorites={},favVersion='',favBusy=false,timer,stream,activePoll=null,anchor=null
 let seekDraft=null,seekGesture=null,seekSending=false
+let repeatSending=false,spectrumRequest=null,spectrumRetryAt=0
 const qualityOptions=['320','192','128']
 let quality='320',playAttempt=0
 try{if(qualityOptions.includes(localStorage.arQuality))quality=localStorage.arQuality}catch{}
@@ -411,7 +416,8 @@ function updateSeek(d){
 }
 function offline(){
  $('live').classList.remove('onair')
- $('seek').disabled=true
+ $('seek').disabled=true;$('repeat').disabled=true
+ stopSpectrum()
  $('bar').classList.remove('seekable','drafting')
  seekDraft=null
 }
@@ -497,13 +503,13 @@ async function refreshFavorites(){
 function render(d){
  if(d.favorites_version&&favVersion!==d.favorites_version)refreshFavorites()
  if(d.save_error&&!data.save_error)note('Не удалось сохранить очередь на диск')
- const t=d.current||{},u=d.queue[0]||{},p=Math.max(0,d.position||0),n=t.duration||0
+ const t=d.current||{},u=d.repeat_next&&channel==='main'?t:(d.queue[0]||{}),p=Math.max(0,d.position||0),n=t.duration||0
  document.body.dataset.role=d.role
  document.body.dataset.stationPicker=String(!!d.station_picker)
  stream=channel==='mix'?'/listen/mix':'/listen'
  $('more').ariaLabel=d.role==='admin'?'Избранное':'Доступ'
  $('station').textContent=d.station||'ArtistRadio'
- $('live').textContent=d.live?'В ЭФИРЕ':(channel==='mix'&&!d.running?'ЭФИР ОСТАНОВЛЕН':d.current?'НЕТ ОБНОВЛЕНИЙ':'ПОДКЛЮЧЕНИЕ')
+ $('liveText').textContent=d.live?'В ЭФИРЕ':(channel==='mix'&&!d.running?'ЭФИР ОСТАНОВЛЕН':d.current?'НЕТ ОБНОВЛЕНИЙ':'ПОДКЛЮЧЕНИЕ')
  $('live').classList.toggle('onair',!!d.live&&!d.pending)
  const title=t.title||'Прямой эфир',album=t.title?(t.album_tag?.trim()||'Нет альбома'):''
  if($('song').textContent!==title)$('song').textContent=title
@@ -521,8 +527,9 @@ function render(d){
  drawClock()
  $('fade').textContent=d.fade?'Crossfade':''
  $('upTitle').textContent=u.title||'Очередь пуста'
+ updateRepeat(d)
  $('play').disabled=channel==='mix'&&!d.live&&audio.paused;$('next').disabled=channel==='mix'||!d.live||d.fade||!!d.pending
- if(d.pending)$('live').textContent='СМЕНА СТАНЦИИ'
+ if(d.pending)$('liveText').textContent='СМЕНА СТАНЦИИ'
  if((d.failed_requests||0)>(data.failed_requests??d.failed_requests))note('Не удалось прочитать заказанную песню.')
  if(panel.open&&$('heading').textContent==='Очередь'&&!dragging&&queueStamp!==stamp(d))drawQueue(d)
  if(panel.open&&$('heading').textContent==='Медиатека')syncSongs(d)
@@ -544,7 +551,7 @@ function drawClock(){
  $('fill').style.width=(n?Math.min(100,p/n*100):0)+'%'
  if(age>=10&&anchor.live){
   offline()
-  $('live').textContent='НЕТ ДАННЫХ ЭФИРА'
+  $('liveText').textContent='НЕТ ДАННЫХ ЭФИРА'
   $('next').disabled=true
  }
 }
@@ -570,7 +577,7 @@ async function poll(){
  }catch(e){
   if(activePoll!==request||loginShown)return
   offline()
-  $('live').textContent='СИНХРОНИЗАЦИЯ'
+  $('liveText').textContent='СИНХРОНИЗАЦИЯ'
   $('next').disabled=true
   if(!data.error&&!request.signal.aborted)note(e.message)
   data.error=true
@@ -584,7 +591,43 @@ function reconnect(){
  activePoll=null
  poll()
 }
-function playing(on){document.body.classList.toggle('playing',on);$('play').innerHTML=icon(on?'pause':'play');$('play').ariaLabel=on?'Пауза на телефоне':'Слушать'}
+function updateRepeat(d){
+ const one=d.repeat==='one',button=$('repeat')
+ const mode=one?'one':'station'
+ if(button.dataset.mode!==mode){button.innerHTML=icon(one?'repeatOne':'repeat');button.dataset.mode=mode}
+ const label=one?'Повтор трека · нажми для повтора станции':'Повтор станции · нажми для повтора одного трека'
+ button.setAttribute('aria-label',label)
+ button.title=label
+ button.disabled=repeatSending||channel!=='main'||d.role!=='admin'||!d.live||!d.current||!!d.pending||!!d.error
+}
+function drawSpectrum(levels=[]){
+ const bars=$('eq').children
+ for(let i=0;i<bars.length;i++){
+  const level=Number(levels[i])
+  bars[i].style.transform='scaleY('+(.10+.90*(Number.isFinite(level)?Math.max(0,Math.min(1,level)):0))+')'
+ }
+}
+function stopSpectrum(){
+ if(spectrumRequest)spectrumRequest.abort()
+ spectrumRequest=null;spectrumRetryAt=0
+ drawSpectrum()
+}
+async function pollSpectrum(){
+ if(spectrumRequest||performance.now()<spectrumRetryAt||loginShown||document.hidden||audio.paused||audio.ended||audio.error||!data.live||data.error||
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)return
+ const request=new AbortController(),target=channel
+ spectrumRequest=request
+ const timeout=setTimeout(()=>request.abort(),1500)
+ try{
+  const result=await(await api('/spectrum','GET',request.signal,target)).json()
+  if(spectrumRequest===request&&!request.signal.aborted&&target===channel&&!audio.paused&&!document.hidden)drawSpectrum(result.levels)
+ }catch{if(spectrumRequest===request){drawSpectrum();spectrumRetryAt=performance.now()+2000}}
+ finally{clearTimeout(timeout);if(spectrumRequest===request)spectrumRequest=null}
+}
+function playing(on){
+ document.body.classList.toggle('playing',on);$('play').innerHTML=icon(on?'pause':'play');$('play').ariaLabel=on?'Пауза на телефоне':'Слушать'
+ if(on)pollSpectrum();else stopSpectrum()
+}
 function playback(on){
  // Pause is local. Keep the last metadata and timing, even if the live station moves on.
  holdCard=!on
@@ -622,6 +665,7 @@ function tune(target){
  const directory=data
  if(activePoll)activePoll.abort()
  activePoll=null
+ stopSpectrum()
  channel=target
  document.body.dataset.channel=channel
  history.replaceState(null,'',channelPath())
@@ -632,7 +676,7 @@ function tune(target){
  render({...directory,role:target==='mix'?'guest':'admin',
          station:target==='mix'?'ArtistRadio MIX':'ArtistRadio',
          current:null,queue:[],position:0,fade:false,live,pending:null,
-         active:directory.main_active,seekable:false,seek_id:null,
+         active:directory.main_active,seekable:false,seek_id:null,repeat:'station',repeat_next:false,
          running:directory.mix_running,favorites_version:null})
  panel.close()
  // The admin status response already authorizes both audio URLs. Keep a
@@ -654,6 +698,19 @@ audio.onerror=()=>{playing(false);note('Поток недоступен. Про�
 $('play').onclick=()=>{
  if(!audio.paused&&!audio.error&&!audio.ended)pauseLocal()
  else playLive()
+}
+$('repeat').onclick=async()=>{
+ if($('repeat').disabled)return
+ const mode=data.repeat==='one'?'station':'one'
+ repeatSending=true;updateRepeat(data)
+ try{
+  const result=await(await api('/repeat?mode='+mode,'POST')).json()
+  if(channel==='main'){
+   data.repeat=result.repeat
+   note(result.repeat==='one'?'Повтор одного трека в эфире':'Повтор станции')
+  }
+ }catch(e){note(e.message)}
+ finally{repeatSending=false;updateRepeat(data);reconnect()}
 }
 $('next').onclick=async()=>{
  if(!confirm('Переключить трек для всех слушателей?'))return
@@ -682,7 +739,7 @@ function items(rows,box=$('list')){
 }
 $('close').onclick=()=>panel.close()
 let dragging=false,queueStamp=''
-function stamp(d){return JSON.stringify([d.current?.id,d.queue,d.version])}
+function stamp(d){return JSON.stringify([d.current?.id,d.queue,d.version,d.repeat])}
 function syncSongs(d){
  const queued=new Set((d.queue||[]).filter(t=>t.requested).map(t=>t.id))
  for(const row of document.querySelectorAll('.songRow')){
@@ -702,6 +759,7 @@ function drawQueue(d){
  clear.disabled=!rows.length
  box.replaceChildren(head,status)
  if(d.current)box.append(make('div','item onair','● В эфире · '+d.current.artist+' — '+d.current.title))
+ if(d.repeat==='one')box.append(make('div','item','Повтор трека · заявки будут воспроизведены после отключения повтора'))
  async function edit(action,id='',target=''){
   try{
    await api('/'+action+'?version='+d.version+'&id='+id+'&target='+target,'POST')
@@ -1064,10 +1122,11 @@ seekInput.addEventListener('change',async()=>{
   note('Перемотка для всех слушателей')
  }catch(e){note(e.message)}finally{seekSending=false;reconnect()}
 })
-poll();setInterval(poll,900);setInterval(drawClock,250)
-document.addEventListener('visibilitychange',reconnect)
+poll();setInterval(poll,900);setInterval(drawClock,250);setInterval(pollSpectrum,200)
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopSpectrum();reconnect()})
 window.addEventListener('online',reconnect)
 window.addEventListener('pageshow',e=>{if(e.persisted)reconnect()})
 </script></html>
 '''
+
 

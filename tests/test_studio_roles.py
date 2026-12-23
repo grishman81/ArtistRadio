@@ -156,6 +156,116 @@ class RolesTest(unittest.TestCase):
         self.assertFalse(session_valid(value,"two","main",now=1001))
         self.assertFalse(session_valid(value,"one","main",now=999))
 
+    def test_repeat_roles_queue_and_mix_independence(self):
+        p=self.player
+        self.assertEqual(p.snapshot()["repeat"],"station")
+        for role in ("guest","friend","mix"):
+            self.assertEqual(self.call("/repeat?mode=one",role,"POST")[0],403)
+        self.assertEqual(self.call("/repeat?mode=one&channel=mix","admin","POST")[0],403)
+        self.assertEqual(self.call("/repeat?mode=invalid","admin","POST")[0],400)
+        self.assertEqual(self.call("/repeat?mode=one","admin","POST")[0],200)
+        current=p.repeat_track()
+        self.assertIsNotNone(current)
+        self.assertTrue(p.snapshot()["repeat_next"])
+        self.assertEqual(self.call("/enqueue?id="+self.b,"friend","POST")[0],202)
+        self.assertEqual(p.repeat_track(),current)
+        self.assertIn(self.b,p.requests)
+        mix=p.mix=MixChannel(list(p.tracks.values()),p.port,"/radio-mix",320,5)
+        self.assertNotIn("repeat",mix.snapshot())
+        self.assertEqual(self.call("/repeat?mode=station","admin","POST")[0],200)
+        self.assertIsNone(p.repeat_track())
+        self.assertFalse(p.snapshot()["repeat_next"])
+        self.assertIn(self.b,p.requests)
+        self.assertEqual(self.call("/repeat?mode=one","admin","POST")[0],200)
+        p.skip.set()
+        self.assertIsNone(p.repeat_track())
+        p.skip.clear()
+        self.assertEqual(self.call("/play?id="+self.b,"admin","POST")[0],202)
+        self.assertIsNone(p.repeat_track())  # Explicit Play wins.
+        p.stop_main()
+        self.assertEqual(p.snapshot()["repeat"],"station")
+        self.assertEqual(self.call("/repeat?mode=one","admin","POST")[0],409)
+
+    def test_spectrum_is_real_and_scoped(self):
+        import numpy as np
+        from src.streaming.direct import RATE, BLOCK
+        p=self.player
+        p.mix=MixChannel(list(p.tracks.values()),p.port,"/radio-mix",320,5)
+        t=np.arange(BLOCK)/RATE
+        bass=(np.sin(2*np.pi*70*t)*18000).astype("<i2")
+        treble=(np.sin(2*np.pi*8000*t)*18000).astype("<i2")
+        # Inverted stereo channels must not cancel the analysis.
+        p.spectrum.accept(np.column_stack((bass,-bass)))
+        p.mix.spectrum.accept(np.column_stack((treble,treble)))
+        self.assertEqual(self.call("/spectrum")[0],403)
+        for role in ("admin","friend","guest"):
+            code,raw,_=self.call("/spectrum",role)
+            self.assertEqual(code,200)
+            vals=json.loads(raw)["levels"]
+            self.assertEqual(len(vals),6)
+            self.assertGreater(vals[0],.6)
+            self.assertGreater(vals[0],max(vals[1:]))
+        self.assertEqual(self.call("/spectrum","mix")[0],403)
+        code,raw,_=self.call("/spectrum?channel=mix","mix")
+        self.assertEqual(code,200)
+        vals=json.loads(raw)["levels"]
+        self.assertGreater(vals[-1],.6)
+        self.assertGreater(vals[-1],max(vals[:-1]))
+        p.spectrum.reset()
+        self.assertEqual(json.loads(self.call("/spectrum","guest")[1])["levels"],[0]*6)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"),"requires FFmpeg")
+    def test_repeat_real_audio_preserves_rotation_and_manual_skip(self):
+        import tempfile
+        import wave
+        import numpy as np
+        from src.streaming.direct import RATE, program
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            tracks=[]
+            for hz in (440,880,1320):
+                path=Path(tmp)/f"{hz}.wav"
+                t=np.arange(RATE)/RATE
+                pcm=(np.sin(2*np.pi*hz*t)*16000).astype("<i2")
+                with wave.open(str(path),"wb") as w:
+                    w.setnchannels(2);w.setsampwidth(2);w.setframerate(RATE)
+                    w.writeframes(np.column_stack((pcm,pcm)).tobytes())
+                tracks.append(Track(path=path,artist="Demo",title=str(hz),duration=1))
+            p=Mobile("127.0.0.1",Path(tmp),{"Demo":tracks},"Demo",8000,"/radio",threading.Event(),web_port=0)
+            stop=threading.Event();seen=[]
+            try:
+                # Deterministic station rotation for the real PCM decoder test.
+                def ordered(items):
+                    while True:
+                        yield from items
+                with patch("src.streaming.direct.rotation",ordered):
+                    audio=program(tracks,.2,seen.append,stop,p.skip,p)
+                    try:
+                        next(audio)
+                        self.assertEqual(p.set_repeat("one"),200)
+                        self.assertEqual(p.request_track(key(tracks[2]),False),202)
+                        while len(seen)<3:
+                            next(audio)
+                        self.assertEqual(seen,["Demo — 440"]*3)
+                        self.assertIn(key(tracks[2]),p.requests)
+                        # Manual Next advances to the requested track and then
+                        # repeats it. Turning repeat off resumes held rotation.
+                        p.skip.set()
+                        while len(seen)<4:
+                            next(audio)
+                        self.assertEqual(seen[-1],"Demo — 1320")
+                        while len(seen)<5:
+                            next(audio)
+                        self.assertEqual(seen[-1],"Demo — 1320")
+                        self.assertEqual(p.set_repeat("station"),200)
+                        while len(seen)<6:
+                            next(audio)
+                        self.assertEqual(seen[-1],"Demo — 880")
+                    finally:
+                        audio.close()
+            finally:
+                p.close()
+
     def test_seek_authorization(self):
         status=json.loads(self.call("/status","admin")[1])
         self.assertTrue(status["seekable"])
@@ -378,4 +488,5 @@ class RolesTest(unittest.TestCase):
             feeder.join(2)
             p.quality_streams.end()
             mix.close()
+
 
