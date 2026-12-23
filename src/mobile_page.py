@@ -2,6 +2,12 @@ PAGE = r'''<!doctype html>
 <html lang="ru"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ArtistRadio">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#211723">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png">
+<link rel="icon" type="image/png" href="/icon-192.png">
 <title>ArtistRadio</title>
 <style>
 *{box-sizing:border-box}
@@ -193,6 +199,13 @@ body.playing #live.onair:after{content:'';display:inline-block;width:15px;height
 @media(prefers-reduced-motion:reduce){body.playing #glow:after,body.playing #live.onair:after,#qualityMenu:not([hidden]){animation:none} }
 @media(min-width:900px) and (min-height:540px){nav{width:min(100%,900px);justify-self:center;gap:0}nav #quality{flex-direction:row;font-size:16px;gap:12px}}
 
+#login{width:min(92vw,440px);padding:28px;max-height:90svh;overflow:auto}
+#login h2{white-space:normal;margin:0 0 12px}
+#login p{white-space:normal;line-height:1.45;color:#d9cbd5}
+#login label{display:block;color:#ffad9f;font-size:13px;font-weight:600;margin-top:22px}
+#login input{background:#ffffff10;color:white;border:1px solid #ffffff26;min-height:48px;margin:8px 0 16px}
+#login button{background:var(--accent);color:#211723;font-weight:700;width:100%;border-radius:14px;min-height:48px}
+#loginError{min-height:1.4em;font-size:13px;color:#ffad9f!important;margin:12px 0 0;overflow-wrap:anywhere}
 </style>
 <div id="glow"></div>
 <main>
@@ -206,6 +219,16 @@ body.playing #live.onair:after{content:'';display:inline-block;width:15px;height
 <nav><button class="active" id="air">Эфир</button><button id="stations">Станции</button><button id="library">Медиатека</button><div class="qualityWrap" id="qualityWrap"><button id="quality" aria-label="Качество звука" aria-expanded="false" aria-controls="qualityMenu">320 kb/s</button><div id="qualityMenu" role="group" aria-label="Выбрать качество звука" hidden><button id="quality128">128 kb/s</button><button id="quality192">192 kb/s</button><button id="quality320">320 kb/s</button></div></div></nav>
 </main>
 <dialog id="panel"><section><h2 id="heading"></h2><button id="close" aria-label="Закрыть">✕</button></section><div id="list"></div></dialog>
+<dialog id="login" aria-labelledby="loginTitle">
+<form id="loginForm">
+<h2 id="loginTitle">Вход в ArtistRadio</h2>
+<p>Вставь личную ссылку, которую выдала студия, или ключ доступа. На этом устройстве вход сохранится.</p>
+<label for="loginKey">Личная ссылка или ключ доступа</label>
+<input id="loginKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required maxlength="2048" placeholder="Вставь сюда" />
+<button id="loginSubmit" type="submit">Войти и запомнить</button>
+<p id="loginError" role="alert"></p>
+</form>
+</dialog>
 <div id="msg" role="status"></div><audio id="audio" preload="none"></audio>
 <script>
 const $=id=>document.getElementById(id), audio=$('audio'), panel=$('panel')
@@ -230,15 +253,107 @@ if(location.protocol!=='https:'&&!localAddress){
  throw Error('HTTPS required')
 }
 const query=new URLSearchParams(location.search)
-let channel=query.get('channel')==='mix'?'mix':'main'
-// An administrator uses the original credential when tuning MIX from Stations.
-// The standalone MIX invitation remains separately scoped and read-only.
-const authScope=channel==='mix'&&query.get('from')!=='main'?'mix':'main'
-const sessionKey=authScope==='mix'?'arMixKey':'arKey', savedKey=authScope==='mix'?'arMixSavedKey':'arSavedKey'
-const token=location.hash.slice(1)||sessionStorage[sessionKey]||localStorage[savedKey]
+function readStorage(storage,key){try{return storage[key]||''}catch{return ''}}
+function writeStorage(storage,key,value){try{if(value)storage[key]=value;else storage.removeItem(key)}catch{}}
+const standalone=!!navigator.standalone || !!window.matchMedia?.('(display-mode: standalone)').matches
+const savedScope=readStorage(localStorage,'arScope')
+let channel=query.get('channel')==='mix'||(!location.hash&&!query.has('channel')&&savedScope==='mix')?'mix':'main'
+let authScope=channel==='mix'&&query.get('from')!=='main'?'mix':'main'
+function keysFor(scope){return scope==='mix'?['arMixKey','arMixSavedKey']:['arKey','arSavedKey']}
+let [sessionKey,savedKey]=keysFor(authScope)
+let token=location.hash.slice(1)||readStorage(sessionStorage,sessionKey)||readStorage(localStorage,savedKey)
+let rememberPending=!!token&&(standalone||readStorage(localStorage,savedKey)===token)
+let loginShown=false
 function channelPath(){return channel==='mix'?'/?channel=mix'+(authScope==='main'?'&from=main':''):'/'}
 document.body.dataset.channel=channel
-if(token){sessionStorage[sessionKey]=token;history.replaceState(null,'',channelPath())}
+if(token){writeStorage(sessionStorage,sessionKey,token);history.replaceState(null,'',channelPath())}
+
+async function saveSession(key,scope,targetChannel){
+ const headers={'X-ArtistRadio':key,'X-ArtistRadio-Scope':scope}
+ const response=await fetch('/auth/session',{method:'POST',headers,cache:'no-store',redirect:'error',credentials:'same-origin'})
+ if(response.status===403){const error=Error('Неверный ключ доступа. Скопируй новую личную ссылку из студии.');error.invalidKey=true;throw error}
+ if(!response.ok)throw Error('Не удалось сохранить вход. Проверь подключение.')
+ const check=await fetch('/status'+(targetChannel==='mix'?'?channel=mix':''),{
+  headers:{'X-ArtistRadio-Scope':scope},cache:'no-store',redirect:'error',credentials:'same-origin'})
+ if(!check.ok)throw Error('Не удалось сохранить вход. Разреши cookie и попробуй снова.')
+}
+function clearKeys(scope){
+ const [session,saved]=keysFor(scope)
+ writeStorage(sessionStorage,session,'');writeStorage(localStorage,saved,'')
+}
+function rememberScope(scope){writeStorage(localStorage,'arScope',scope)}
+async function rememberAccess(){
+ if(!token)return
+ const key=token,scope=authScope,target=channel
+ await saveSession(key,scope,target)
+ if(token===key&&authScope===scope){
+  clearKeys(scope);rememberScope(scope);token=''
+ }
+}
+function parseInvitation(value){
+ const input=value.trim()
+ if(/^[A-Za-z0-9_-]{1,256}$/.test(input))return {key:input,scope:authScope,target:channel,bare:true}
+ const url=new URL(input)
+ if(!['http:','https:'].includes(url.protocol)||url.username||url.password)
+  throw Error('Вставь личную ссылку ArtistRadio или ключ доступа.')
+ // Only the fragment is read. No request is ever sent to the pasted host.
+ const key=url.hash.slice(1)
+ if(!/^[A-Za-z0-9_-]{1,256}$/.test(key))
+  throw Error('В ссылке нет ключа доступа. Скопируй полную ссылку из студии.')
+ const target=url.searchParams.get('channel')==='mix'?'mix':'main'
+ const scope=target==='mix'&&url.searchParams.get('from')!=='main'?'mix':'main'
+ return {key,scope,target}
+}
+function showLogin(){
+ if(loginShown)return
+ loginShown=true
+ if(panel.open)panel.close()
+ resetAudio()
+ anchor=null;stream=null;data={};favorites={};favVersion=''
+ delete document.body.dataset.role;delete document.body.dataset.stationPicker
+ $('play').disabled=true;offline()
+ $('live').textContent='ТРЕБУЕТСЯ ВХОД'
+ $('station').textContent='ArtistRadio';$('song').textContent='Прямой эфир'
+ $('artist').textContent='';$('album').textContent=''
+ for(const box of [$('art'),document.querySelector('.thumb')]){
+  box.dataset.key='';for(const img of box.querySelectorAll('img'))img.remove()
+ }
+ try{navigator.mediaSession.metadata=null}catch{}
+ $('login').showModal()
+}
+$('login').addEventListener('cancel',e=>e.preventDefault())
+$('loginForm').onsubmit=async e=>{
+ e.preventDefault()
+ const button=$('loginSubmit'),error=$('loginError')
+ button.disabled=true;error.textContent=''
+ try{
+  const invitation=parseInvitation($('loginKey').value)
+  let {key,scope,target}=invitation
+  try{await saveSession(key,scope,target)}
+  catch(e){
+   if(!invitation.bare||!e.invalidKey)throw e
+   scope=scope==='mix'?'main':'mix';target=scope
+   await saveSession(key,scope,target)
+  }
+  clearKeys(scope);rememberScope(scope)
+  $('loginKey').value=''
+  channel=target;authScope=scope
+  location.replace(channelPath())
+ }catch(e){error.textContent=e.message||'Не удалось войти. Проверь ссылку.'}
+ finally{button.disabled=false}
+}
+async function logout(){
+ loginShown=true
+ if(activePoll)activePoll.abort()
+ activePoll=null
+ resetAudio()
+ try{
+  const response=await fetch('/auth/logout',{method:'POST',headers:{'X-ArtistRadio-Scope':authScope},cache:'no-store',redirect:'error',credentials:'same-origin'})
+  if(!response.ok)throw Error('Не удалось выйти. Проверь подключение.')
+  clearKeys('main');clearKeys('mix');writeStorage(localStorage,'arScope','')
+  location.replace('/')
+ }catch(e){loginShown=false;reconnect();throw e}
+}
 let data={},favorites={},favVersion='',favBusy=false,timer,stream,activePoll=null,anchor=null
 let seekDraft=null,seekGesture=null,seekSending=false
 const qualityOptions=['320','192','128']
@@ -303,14 +418,15 @@ function offline(){
 function note(t){$('msg').textContent=t;clearTimeout(timer);timer=setTimeout(()=>$('msg').textContent='',4500)}
 async function api(url,method='GET',signal,requestChannel=channel){
  const target=requestChannel==='mix'?url+(url.includes('?')?'&':'?')+'channel=mix':url
- const r=await fetch(target,{method,signal,cache:'no-store',redirect:'error',headers:{'X-ArtistRadio':token||''}})
- if(r.status===403&&url==='/status'){
-  if(localStorage[savedKey]===token)localStorage.removeItem(savedKey)
-  if(sessionStorage[sessionKey]===token)sessionStorage.removeItem(sessionKey)
+ const r=await fetch(target,{method,signal,cache:'no-store',redirect:'error',credentials:'same-origin',
+  headers:{'X-ArtistRadio':token||'','X-ArtistRadio-Scope':authScope}})
+ if(r.status===403&&url==='/status'&&!signal?.aborted&&requestChannel===channel){
+  clearKeys(authScope);token='';rememberPending=false
+  showLogin()
  }
  if(r.status===412)throw Error('Очередь изменилась. Повтори действие.')
  if(r.status===429)throw Error('Недостаточно места. Максимум 100 заявок.')
- if(!r.ok)throw Error(r.status===403?'Открой личную ссылку из окна плеера':r.status===409?'Эфир занят, повтори через пару секунд':'Нет данных ArtistRadio. Проверь запуск станции.')
+ if(!r.ok)throw Error(r.status===403?'Требуется вход в ArtistRadio':r.status===409?'Эфир занят, повтори через пару секунд':'Нет данных ArtistRadio. Проверь запуск станции.')
  return r
 }
 // Use a self-contained square image. System artwork requests cannot attach our private header.
@@ -434,7 +550,7 @@ function drawClock(){
 }
 let lastBackgroundPoll=-Infinity
 async function poll(){
- if(activePoll)return
+ if(activePoll||loginShown)return
  if(document.hidden){
   if(audio.paused||performance.now()-lastBackgroundPoll<3000)return
   lastBackgroundPoll=performance.now()
@@ -444,9 +560,15 @@ async function poll(){
  const timeout=setTimeout(()=>request.abort(),4500)
  try{
   const fresh=await (await api('/status','GET',request.signal)).json()
-  if(activePoll===request&&!request.signal.aborted)render(fresh)
+  if(activePoll===request&&!request.signal.aborted){
+   render(fresh)
+   if(rememberPending){
+    rememberPending=false
+    rememberAccess().catch(e=>note(e.message))
+   }else if(!token)rememberScope(authScope)
+  }
  }catch(e){
-  if(activePoll!==request)return
+  if(activePoll!==request||loginShown)return
   offline()
   $('live').textContent='СИНХРОНИЗАЦИЯ'
   $('next').disabled=true
@@ -663,16 +785,22 @@ $('more').onclick=()=>{
   $('list').prepend(migrate)
  }
  }
- if(!data.live||!token)return
- const save=document.createElement('button')
- const refresh=()=>save.textContent=localStorage[savedKey]===token?'Забыть доступ на этом устройстве':'Запомнить доступ на этом устройстве'
- save.className='active'
- save.onclick=()=>{
-  if(localStorage[savedKey]===token)localStorage.removeItem(savedKey)
-  else localStorage[savedKey]=token
-  refresh()
+ if(token){
+  const save=make('button','active','Запомнить доступ на этом устройстве')
+  save.onclick=async()=>{
+   save.disabled=true
+   try{await rememberAccess();save.remove();note('Вход сохранён')}
+   catch(e){note(e.message);save.disabled=false}
+  }
+  $('list').prepend(save)
  }
- refresh();$('list').prepend(save)
+ const exit=make('button','active','Выйти на этом устройстве')
+ exit.onclick=async()=>{
+  exit.disabled=true
+  try{await logout()}catch(e){note(e.message);exit.disabled=false}
+ }
+ $('list').prepend(exit)
+
 }
 $('air').onclick=()=>{poll();note('Эфир обновляется автоматически')}
 let portraits=[],pageRun=0
@@ -942,3 +1070,4 @@ window.addEventListener('online',reconnect)
 window.addEventListener('pageshow',e=>{if(e.persisted)reconnect()})
 </script></html>
 '''
+

@@ -5,10 +5,13 @@ import threading
 import time
 import unittest
 from http.client import HTTPConnection
+from http.cookies import SimpleCookie
+from io import BytesIO
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from src.library.models import Track
 from src.mobile import Mobile, MixChannel, key
+from src.mobile_pwa import SESSION_AGE, issue_session, session_valid
 
 
 class Stream(BaseHTTPRequestHandler):
@@ -75,6 +78,83 @@ class RolesTest(unittest.TestCase):
             header = cookie.split(";")[0]
             self.assertEqual(self.call("/listen",cookie=header)[:2],(200,b"MP3 test data"))
             self.assertEqual(self.call("/next",method="POST",cookie=header)[0],403)
+
+    def session_call(self, path, scope="", token="", cookie="", method="GET"):
+        c = HTTPConnection(*self.player.server.server_address, timeout=5)
+        try:
+            c.request(method,path,headers={"X-ArtistRadio":token,
+                      "X-ArtistRadio-Scope":scope,"Cookie":cookie,
+                      "X-Forwarded-Proto":"https"})
+            r = c.getresponse()
+            return r.status,r.read(),[v for k,v in r.getheaders() if k.lower()=="set-cookie"]
+        finally:
+            c.close()
+
+    def test_pwa_manifest_icons_and_signed_sessions(self):
+        from PIL import Image
+        code,raw,_=self.session_call("/manifest.webmanifest")
+        manifest=json.loads(raw)
+        self.assertEqual(code,200)
+        self.assertEqual(manifest["display"],"standalone")
+        self.assertEqual(manifest["start_url"],"/")
+        self.assertEqual(manifest["scope"],"/")
+        for size in (180,192,512):
+            code,raw,_=self.session_call(f"/icon-{size}.png")
+            self.assertEqual(code,200)
+            with Image.open(BytesIO(raw)) as im:
+                self.assertEqual(im.size,(size,size))
+                self.assertEqual(im.format,"PNG")
+        self.assertEqual(self.session_call("/auth/session","main","invalid",method="POST")[0],403)
+        self.assertEqual(self.session_call("/auth/session","mix","one",method="POST")[0],403)
+        self.assertEqual(self.session_call("/auth/session","main","mix-only",method="POST")[0],403)
+        self.assertEqual(self.session_call("/auth/session",token="one",method="POST")[0],403)
+        for role,scope in (("admin","main"),("friend","main"),("guest","main"),("mix","mix")):
+            code,_,headers=self.session_call("/auth/session",scope,self.roles[role],method="POST")
+            self.assertEqual(code,204)
+            cookie=headers[0]
+            self.assertIn("HttpOnly",cookie)
+            self.assertIn("Secure",cookie)
+            self.assertIn("SameSite=Strict",cookie)
+            self.assertIn(f"Max-Age={SESSION_AGE}",cookie)
+            jar=SimpleCookie(cookie)
+            name="arMixSession" if scope=="mix" else "arMainSession"
+            value=jar[name].value
+            self.assertNotEqual(value,self.roles[role])
+            pair=f"{name}={value}"
+            path="/status?channel=mix" if scope=="mix" else "/status"
+            code,raw,grants=self.session_call(path,scope,cookie=pair)
+            self.assertEqual(code,200)
+            self.assertEqual(json.loads(raw)["role"],"guest" if role=="mix" else role)
+            self.assertTrue(grants)
+            self.assertEqual(self.session_call(path,cookie=pair)[0],403)
+            self.assertEqual(self.session_call(path,scope,"invalid",pair)[0],403)
+            self.assertEqual(self.session_call(path,scope,cookie=pair+"0")[0],403)
+            if role!="admin":
+                self.assertEqual(self.session_call("/next",scope,cookie=pair,method="POST")[0],403)
+            if scope=="mix":
+                self.assertEqual(self.session_call("/status","main",cookie=pair)[0],403)
+                self.assertEqual(self.session_call("/status","mix",cookie=pair)[0],403)
+            if role=="admin":
+                self.assertEqual(self.session_call("/next",cookie=pair,method="POST")[0],403)
+                self.assertEqual(self.session_call("/favorites",scope,cookie=pair)[0],200)
+                # Key rotation invalidates every session signed using the old key.
+                self.player.roles["admin"]="new-admin"
+                self.assertEqual(self.session_call(path,scope,cookie=pair)[0],403)
+                self.player.roles["admin"]="one"
+        self.assertEqual(self.session_call("/auth/logout",method="POST")[0],403)
+        code,_,cookies=self.session_call("/auth/logout","main",method="POST")
+        self.assertEqual(code,204)
+        self.assertEqual({c.split("=")[0] for c in cookies},
+                         {"arMainSession","arMixSession","arAudio","arMixAudio"})
+        self.assertTrue(all("Max-Age=0" in c for c in cookies))
+
+    def test_session_expiration_and_scope(self):
+        value=issue_session("one","main",now=1000)
+        self.assertTrue(session_valid(value,"one","main",now=1001))
+        self.assertFalse(session_valid(value,"one","main",now=1000+SESSION_AGE))
+        self.assertFalse(session_valid(value,"one","mix",now=1001))
+        self.assertFalse(session_valid(value,"two","main",now=1001))
+        self.assertFalse(session_valid(value,"one","main",now=999))
 
     def test_seek_authorization(self):
         status=json.loads(self.call("/status","admin")[1])
@@ -298,3 +378,4 @@ class RolesTest(unittest.TestCase):
             feeder.join(2)
             p.quality_streams.end()
             mix.close()
+

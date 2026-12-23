@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from src.mobile_page import PAGE
+from src.mobile_pwa import MANIFEST, SESSION_AGE, SESSION_COOKIES, icon_png, issue_session, session_valid
 from src.streaming.direct import SeekControl, broadcast
 from src.streaming.quality import QUALITIES, QualityStreams, QualityUnavailable
 
@@ -671,7 +672,12 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def send(self, code, data=b"", mime="application/json"):
+    def secure_cookie(self):
+        host = self.headers.get("Host", "").split(":")[0]
+        return ("; Secure" if self.headers.get("X-Forwarded-Proto") == "https"
+                or not re.fullmatch(r"[0-9.]+|localhost", host) else "")
+
+    def send(self, code, data=b"", mime="application/json", cookies=()):
         self.send_response(code)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
@@ -679,9 +685,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
+        for cookie in cookies:
+            self.send_header("Set-Cookie", cookie + "; HttpOnly; SameSite=Strict" + self.secure_cookie())
         if getattr(self,"grant_audio",False):
-            host = self.headers.get("Host", "").split(":")[0]
-            secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" or not re.fullmatch(r"[0-9.]+|localhost",host) else ""
+            secure = self.secure_cookie()
             channels = ("main", "mix") if self.grant_audio == "both" else (self.grant_audio,)
             for channel in channels:
                 cookie = ("arMixAudio="+self.server.player.mix_listen_key+"; Path=/listen/mix"
@@ -690,7 +697,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def role(self):
+    def header_role(self):
         supplied = self.headers.get("Authorization", "").encode()
         if self.headers.get("X-ArtistRadio"):
             supplied = ("Bearer " + self.headers["X-ArtistRadio"]).encode()
@@ -700,6 +707,46 @@ class Handler(BaseHTTPRequestHandler):
             if secrets.compare_digest(supplied, ("Bearer " + token).encode()):
                 return role
         return None
+
+    def session_scope(self):
+        return self.headers.get("X-ArtistRadio-Scope", "")
+
+    def role(self):
+        if self.headers.get("Authorization") or self.headers.get("X-ArtistRadio"):
+            return self.header_role()
+        # A custom header is mandatory for cookie authentication, including
+        # mutations: a third-party form or navigation cannot supply it.
+        scope = self.session_scope()
+        if scope not in SESSION_COOKIES:
+            return None
+        try:
+            value = SimpleCookie(self.headers.get("Cookie", ""))[SESSION_COOKIES[scope]].value
+        except (CookieError, KeyError):
+            return None
+        roles = ({"mix": self.server.player.mix_token} if scope == "mix"
+                 else self.server.player.roles)
+        for role, token in roles.items():
+            if session_valid(value, token, scope):
+                return role
+        return None
+
+    def manage_session(self, path):
+        scope = self.session_scope()
+        if scope not in SESSION_COOKIES:
+            return self.send(403)
+        if path == "/auth/logout":
+            cookies = [name+"=; Path=/; Max-Age=0" for name in SESSION_COOKIES.values()]
+            cookies += ["arAudio=; Path=/listen; Max-Age=0",
+                        "arMixAudio=; Path=/listen/mix; Max-Age=0"]
+            return self.send(204, cookies=cookies)
+        role = self.header_role()
+        if not role or (role == "mix") != (scope == "mix"):
+            return self.send(403)
+        token = (self.server.player.mix_token if role == "mix"
+                 else self.server.player.roles[role])
+        value = issue_session(token, scope)
+        cookie = f"{SESSION_COOKIES[scope]}={value}; Path=/; Max-Age={SESSION_AGE}"
+        return self.send(204, cookies=[cookie])
 
     def listen(self, mix=False, query=None):
         p = self.server.player
@@ -787,6 +834,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlsplit(self.path)
+        if url.path in ("/auth/session", "/auth/logout"):
+            return self.manage_session(url.path)
         role = self.role()
         if role == "mix" or parse_qs(url.query).get("channel")==["mix"]:
             return self.send(403)
@@ -833,6 +882,10 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/":
             return self.send(200, PAGE.encode(), "text/html; charset=utf-8")
+        if url.path == "/manifest.webmanifest":
+            return self.send(200, MANIFEST, "application/manifest+json")
+        if url.path in ("/icon-180.png", "/icon-192.png", "/icon-512.png"):
+            return self.send(200, icon_png(int(url.path[6:-4])), "image/png")
         if url.path in ("/listen","/listen/mix"):
             return self.listen(url.path=="/listen/mix",parse_qs(url.query,keep_blank_values=True))
         role = self.role()
@@ -940,3 +993,4 @@ class Handler(BaseHTTPRequestHandler):
         else:
             return self.send(404)
         self.send(200, json.dumps(result).encode())
+
