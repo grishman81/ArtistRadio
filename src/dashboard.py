@@ -701,8 +701,9 @@ class Dashboard:
         self.mix_artist.pack(fill="x")
         self.mix_details=label(card,"",14,MUTED)
         self.mix_details.pack(fill="x",pady=(12,0))
-        self.mix_toggle=button(w,"▶   Запустить MIX",s.toggle_mix,True)
-        self.mix_toggle.pack(fill="x",pady=(18,12))
+        self.mix_toggle=button(w,"Запустить MIX",s.toggle_mix,True)
+        self.mix_toggle.configure(width=25)
+        self.mix_toggle.pack(anchor="w",pady=(18,12))
         label(w,"Ссылка на MIX",16,FG,True).pack(fill="x",pady=(7,4))
         self.mix_link=label(w,"Ссылка появится после запуска",14,MUTED,wraplength=650,justify="left")
         self.mix_link.pack(fill="x",pady=(0,8))
@@ -729,7 +730,7 @@ class Dashboard:
         position=clock(snap.get("position",0))
         duration=clock(t.get("duration") or 0)
         configure_changed(self.mix_details,text=f"Треков: {count}  ·  Слушают: {snap.get('listeners',0)}  ·  {position} / {duration}")
-        configure_changed(self.mix_toggle,text="■   Остановить MIX" if running else "▶   Запустить MIX",
+        configure_changed(self.mix_toggle,text="Остановить MIX" if running else "Запустить MIX",
                          state="disabled" if stopping or (s.busy and not s.main_active) else "normal")
         url=s.mix_url()
         configure_changed(self.mix_link,text=url.partition("#")[0]+"#••••••••" if url else "Ссылка появится после запуска")
