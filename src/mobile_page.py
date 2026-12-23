@@ -33,7 +33,9 @@ p{margin-top:4px;color:#eddee7}
 #song{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.13}
 #album{font-size:clamp(13px,3.8vw,15px);color:#e0d1db;margin-top:5px;white-space:normal;overflow-wrap:anywhere}
 #album:empty{display:none}
-#album:not(:empty):before{content:'Альбом: ';font-size:.85em;font-weight:500;color:#bbaab7;letter-spacing:.02em}
+#album:not(:empty):before,#artist:not(:empty):before{font-size:.85em;font-weight:500;color:#bbaab7;letter-spacing:.02em}
+#album:not(:empty):before{content:'Альбом: '}
+#artist:not(:empty):before{content:'Исполнитель: '}
 #bar{position:relative;height:4px;background:#ffffff42;border-radius:4px;margin:16px 0 6px}
 #fill{position:relative;height:100%;max-width:100%;border-radius:4px;background:var(--accent);transition:width .25s linear}
 #bar.seekable #fill:after{content:'';position:absolute;right:-5px;top:50%;transform:translateY(-50%);width:10px;height:10px;border-radius:50%;background:var(--accent)}
@@ -51,8 +53,7 @@ small{font-size:13px;color:#dbced7}
 .qualityWrap{position:relative;display:flex;justify-content:center}
 #quality{min-width:84px;min-height:34px;padding:4px 11px;font-size:12px;font-weight:650;letter-spacing:.1px;border:1px solid #fff3;border-radius:20px;background:#ffffff0b;white-space:nowrap}
 #quality:hover,#quality[aria-expanded=true]{background:#ffffff1a}
-#quality:after{content:'';width:6px;height:6px;border-top:1.5px solid currentColor;border-left:1.5px solid currentColor;transform:translateY(2px) rotate(45deg);margin-left:3px}
-#qualityMenu{position:absolute;bottom:calc(100% + 8px);left:0;z-index:5;min-width:126px;padding:5px;border-radius:16px;border:1px solid #fff3;background:#251b29;box-shadow:0 10px 24px #0006}
+#qualityMenu{position:absolute;bottom:calc(100% + 8px);right:0;z-index:5;min-width:126px;padding:5px;border-radius:16px;border:1px solid #fff3;background:#251b29;box-shadow:0 10px 24px #0006}
 #qualityMenu button{width:100%;font-size:14px;min-height:44px;border-radius:10px;padding-inline:12px;white-space:nowrap}
 #qualityMenu button:hover,#qualityMenu button:focus-visible{background:#ffffff17}
 #qualityMenu[hidden],#qualityMenu button[hidden]{display:none}
@@ -162,8 +163,32 @@ body:not([data-role="admin"]) :is(#heart,#next,#queue,#up,#past,#stations,.album
 body:not([data-role]) :is(#library,#search,#more),body[data-role="guest"] :is(#library,#search){display:none}
 body[data-channel="mix"] :is(#heart,#next,#queue,#up,#past,#stations,#library,#search){display:none}
 body[data-station-picker="true"] #stations{display:flex}
-body:not([data-role="admin"]) main>section{justify-content:center;gap:25px}
-body:not([data-role="admin"]) #output{position:absolute;transform:translateX(-85px)}
+body:not([data-role="admin"]) main>section{justify-content:center;gap:0}
+main>section{display:grid;grid-template-columns:1fr 1fr 1fr 1fr 1fr;justify-items:center;gap:0}
+main>section #past{grid-column:2}
+main>section #play{grid-column:3}
+main>section #next{grid-column:4}
+main>section #queue{grid-column:5}
+body:not([data-role="admin"]) main>section{gap:0}
+nav .qualityWrap{margin-left:auto;flex-shrink:0}
+nav #quality{min-width:76px;min-height:34px;padding:4px 8px;flex:none}
+nav #qualityMenu button{flex:none}
+nav{gap:4px}
+#qualityMenu:not([hidden]){animation:quality-in .18s ease-out}
+@keyframes quality-in{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:translateY(0)}}
+#glow:after{content:'';position:absolute;inset:0;background:radial-gradient(ellipse at 20% 65%,var(--tone,#b36165),transparent 65%);opacity:0;pointer-events:none}
+body.playing #glow:after{animation:ambient-breathe 12s ease-in-out infinite alternate}
+@keyframes ambient-breathe{from{opacity:.04}to{opacity:.22}}
+#live .eq{display:none;align-items:center;gap:2px;height:12px;margin-left:8px;vertical-align:middle}
+body.playing #live .eq{display:inline-flex}
+#live .eq i{display:block;width:2px;height:10px;background:var(--accent);border-radius:2px;animation:eq-breathe .8s ease-in-out infinite alternate}
+#live .eq i:nth-child(2){animation-delay:-.35s}
+#live .eq i:nth-child(3){animation-delay:-.6s}
+@keyframes eq-breathe{from{transform:scaleY(.25)}to{transform:scaleY(1)}}
+body.playing #live.onair:after{content:'';display:inline-block;width:15px;height:12px;margin-left:8px;vertical-align:middle;background:linear-gradient(var(--accent),var(--accent)) left center/3px 55% no-repeat,linear-gradient(var(--accent),var(--accent)) center/3px 100% no-repeat,linear-gradient(var(--accent),var(--accent)) right center/3px 70% no-repeat;animation:eq-breathe .8s ease-in-out infinite alternate}
+@media(prefers-reduced-motion:reduce){body.playing #glow:after,body.playing #live.onair:after,#qualityMenu:not([hidden]){animation:none} }
+@media(min-width:900px){nav .qualityWrap{margin-left:0}nav{gap:4vw}}
+
 </style>
 <div id="glow"></div>
 <main>
@@ -172,9 +197,9 @@ body:not([data-role="admin"]) #output{position:absolute;transform:translateX(-85
 <div id="art"><i data-i="wave"></i></div>
 <div id="details"><section><div class="clip"><h2 id="song">Прямой эфир</h2><p id="artist"></p><p id="album"></p></div><button id="heart" aria-label="Избранное"></button></section>
 <div id="bar"><div id="fill"></div><input id="seek" type="range" min="0" max="0" step="0.1" value="0" disabled aria-label="Перемотка эфира для всех слушателей"></div><div class="timeline"><small id="elapsed">0:00</small><div class="qualityControls"><small id="fade"></small></div><small id="left"></small></div></div>
-<section><div class="qualityWrap" id="qualityWrap"><button id="quality" aria-label="Качество звука" aria-expanded="false" aria-controls="qualityMenu">320 kb/s</button><div id="qualityMenu" role="group" aria-label="Выбрать качество звука" hidden><button id="quality320">320 kb/s</button><button id="quality192">192 kb/s</button><button id="quality128">128 kb/s</button></div></div><button id="past" aria-label="История"></button><button id="play" aria-label="Слушать" disabled></button><button id="next" aria-label="Следующий трек в эфире" disabled></button><button id="queue" aria-label="Очередь"></button></section>
+<section><button id="past" aria-label="История"></button><button id="play" aria-label="Слушать" disabled></button><button id="next" aria-label="Следующий трек в эфире" disabled></button><button id="queue" aria-label="Очередь"></button></section>
 <button id="up"><span class="thumb"><i data-i="wave"></i></span><span class="clip"><small>Далее в эфире</small><b id="upTitle">Очередь пуста</b></span></button>
-<nav><button class="active" id="air">Эфир</button><button id="stations">Станции</button><button id="library">Медиатека</button></nav>
+<nav><button class="active" id="air">Эфир</button><button id="stations">Станции</button><button id="library">Медиатека</button><div class="qualityWrap" id="qualityWrap"><button id="quality" aria-label="Качество звука" aria-expanded="false" aria-controls="qualityMenu">320 kb/s</button><div id="qualityMenu" role="group" aria-label="Выбрать качество звука" hidden><button id="quality128">128 kb/s</button><button id="quality192">192 kb/s</button><button id="quality320">320 kb/s</button></div></div></nav>
 </main>
 <dialog id="panel"><section><h2 id="heading"></h2><button id="close" aria-label="Закрыть">✕</button></section><div id="list"></div></dialog>
 <div id="msg" role="status"></div><audio id="audio" preload="none"></audio>
@@ -186,7 +211,7 @@ const paths={
  more:'M4 12h.2M12 12h.2M20 12h.2',
  heart:'M12 21 3 12C-3 4 7 0 12 7 17 0 27 4 21 12Z',
  past:'M3 4v6h6M3 10a9 9 0 1 1 2 8M12 7v6l4 2',
- play:'M6 3l15 9-15 9Z',pause:'M6 4h4v16H6ZM15 4h4v16h-4Z',
+ play:'M6 3l15 9-15 9Z',pause:'M6 4h4v16H6ZM14 4h4v16h-4Z',
  next:'M4 5l12 7-12 7ZM18 5h2v14h-2Z',queue:'M3 6h18M3 12h18M3 18h12',
  air:'M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0M7 7q-4 5 0 10M17 7q4 5 0 10M4 4q-7 8 0 16M20 4q7 8 0 16',
  stations:'M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14h7v7h-7Z',
@@ -433,7 +458,7 @@ function reconnect(){
  activePoll=null
  poll()
 }
-function playing(on){$('play').innerHTML=icon(on?'pause':'play');$('play').ariaLabel=on?'Пауза на телефоне':'Слушать'}
+function playing(on){document.body.classList.toggle('playing',on);$('play').innerHTML=icon(on?'pause':'play');$('play').ariaLabel=on?'Пауза на телефоне':'Слушать'}
 function playback(on){
  // Pause is local. Keep the last metadata and timing, even if the live station moves on.
  holdCard=!on
