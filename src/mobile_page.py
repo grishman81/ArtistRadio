@@ -33,7 +33,8 @@ p{margin-top:4px;color:#eddee7}
 #song{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.13}
 #album{font-size:clamp(13px,3.8vw,15px);color:#e0d1db;margin-top:5px;white-space:normal;overflow-wrap:anywhere}
 #album:empty{display:none}
-#album:not(:empty):before,#artist:not(:empty):before{font-size:.85em;font-weight:500;color:#bbaab7;letter-spacing:.02em}
+#album:not(:empty):before,#artist:not(:empty):before{font-size:clamp(11.05px,3.23vw,12.75px);font-weight:600;color:#ffad9f;letter-spacing:.02em}
+@media(min-width:900px) and (min-height:540px){#album:not(:empty):before,#artist:not(:empty):before{font-size:clamp(12.75px,1.02vw,17.85px)}}
 #album:not(:empty):before{content:'Альбом: '}
 #artist:not(:empty):before{content:'Исполнитель: '}
 #bar{position:relative;height:4px;background:#ffffff42;border-radius:4px;margin:16px 0 6px}
