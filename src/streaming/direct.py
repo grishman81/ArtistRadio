@@ -8,6 +8,7 @@ import socket
 import time
 import subprocess as sp
 from contextlib import contextmanager, closing, ExitStack
+from collections import deque
 from threading import Thread, Lock
 
 import numpy as np
@@ -18,20 +19,23 @@ FLAGS = getattr(sp, "CREATE_NO_WINDOW", 0)
 
 
 class SpectrumMeter:
-    """Six frequency bands from the mixed stereo PCM, before MP3 encoding."""
-    EDGES = (35, 100, 250, 630, 1600, 4000, 16000)
+    """Seven logarithmic bands centred on the requested frequencies."""
+    CENTERS = (20, 60, 125, 1000, 4000, 8000, 16000)
+    EDGES = (10, 35, 87, 354, 2000, 5657, 11314, RATE/2)
 
     def __init__(self):
         self.lock = Lock()
-        self.levels = (0.,) * 6
+        self.levels = (0.,) * 7
         self.updated = 0.
+        self.history = deque(maxlen=900)
         self.window = None
         self.band_slices = None
 
     def reset(self):
         with self.lock:
-            self.levels = (0.,) * 6
+            self.levels = (0.,) * 7
             self.updated = 0.
+            self.history.clear()
 
     def accept(self, pcm):
         n = len(pcm)
@@ -52,10 +56,18 @@ class SpectrumMeter:
             self.levels = tuple(round(v if v>=old else old*.45+v*.55, 3)
                                 for old,v in zip(self.levels, levels))
             self.updated = time.monotonic()
+            self.history.append((self.updated,self.levels))
 
-    def snapshot(self):
+    def snapshot(self, delay=0):
         with self.lock:
-            return list(self.levels if time.monotonic()-self.updated < 1.0 else (0.,)*6)
+            now=time.monotonic()
+            if delay:
+                target=now-delay
+                for stamp,levels in reversed(self.history):
+                    if stamp<=target:
+                        return list(levels if target-stamp<1 else (0.,)*7)
+                return [0.]*7
+            return list(self.levels if now-self.updated < 1.0 else (0.,)*7)
 
 
 class SeekControl:
@@ -136,16 +148,33 @@ def process(args, **pipes):
                 child.kill()
 
 
+class Rotation:
+    """Shuffled cycles; expose the boundary without losing the next song."""
+    def __init__(self, tracks):
+        self.items=list(tracks)
+        self.order=[]
+        self.previous=None
+        self.first=False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if not self.items:
+            raise StopIteration
+        self.first=not self.order
+        if self.first:
+            self.order=list(self.items)
+            random.shuffle(self.order)
+            if len(self.order)>1 and self.order[-1].path==self.previous:
+                self.order[0],self.order[-1]=self.order[-1],self.order[0]
+        track=self.order.pop()
+        self.previous=track.path
+        return track
+
+
 def rotation(tracks):
-    order = list(tracks)
-    previous = None
-    while order:
-        random.shuffle(order)
-        if len(order) > 1 and order[0].path == previous:
-            order[0], order[-1] = order[-1], order[0]
-        for track in order:
-            previous = track.path
-            yield track
+    return Rotation(tracks)
 
 
 def blend(left, right):
@@ -179,26 +208,42 @@ def _program(tracks, seconds, notice, stop, skip, mobile, monitor, control):
     switched = None
     original = tracks
     manual_skip = False
+    played_rotation = False
     while upcoming is not None:
         # Select a new rotation without closing the encoder or Icecast connection.
         request = mobile.requested_station() if mobile and switched is None else None
         if request:
             switched, tracks = request
-            fallback = (order, upcoming)
+            fallback = (order, upcoming, played_rotation)
             order = rotation(tracks)
             upcoming = next(order)
+            played_rotation = False
             failed = 0
         # Natural endings can repeat the current track. Explicit Next, Play
         # and station changes take priority; queued requests are not consumed.
         repeat = (mobile.repeat_track() if mobile and switched is None
                   and not manual_skip and hasattr(mobile, "repeat_track") else None)
         selected = mobile.take_track() if mobile and switched is None and repeat is None else None
+        # Only advance on the boundary of a complete station cycle. Explicit
+        # requests and repeat-one take priority; MIX has no advance_station.
+        if (repeat is None and selected is None and switched is None
+                and played_rotation and getattr(order,"first",False)
+                and mobile and hasattr(mobile,"advance_station")):
+            request=mobile.advance_station()
+            if request:
+                switched, tracks=request
+                fallback=(order,upcoming,played_rotation)
+                order=rotation(tracks)
+                upcoming=next(order)
+                played_rotation=False
+                failed=0
         if repeat is not None:
             track = repeat
         elif selected is not None:
             track = selected
         else:
             track = upcoming
+            played_rotation = True
             upcoming = next(order)
         if stop.is_set():
             return
@@ -220,7 +265,8 @@ def _program(tracks, seconds, notice, stop, skip, mobile, monitor, control):
                 failed += 1
                 if failed >= len(tracks):
                     if switched is not None:
-                        order, upcoming = fallback
+                        order, upcoming, played_rotation = fallback
+                        played_rotation = False
                         tracks = original
                         switched = None
                         failed = 0
@@ -228,8 +274,9 @@ def _program(tracks, seconds, notice, stop, skip, mobile, monitor, control):
                         continue
                     raise ValueError("Нет читаемых аудиофайлов")
                 continue
-            if selected is not None and len(tracks) > 1 and upcoming.path == track.path:
-                upcoming = next(order)
+            if (selected is not None and len(tracks)>1 and upcoming.path==track.path
+                    and not getattr(order,"first",False)):
+                upcoming=next(order)
             failed = 0
             manual_skip = False
             notice(f"{track.artist} — {track.title}")
@@ -237,6 +284,8 @@ def _program(tracks, seconds, notice, stop, skip, mobile, monitor, control):
                 monitor.begin(track, upcoming)
             if mobile:
                 mobile.begin(track, upcoming, len(tail), len(head), RATE, switched)
+                if hasattr(mobile,"set_rotation_boundary"):
+                    mobile.set_rotation_boundary(played_rotation and getattr(order,"first",False))
                 if switched is not None:
                     original = tracks
                     switched = None
@@ -343,6 +392,9 @@ def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, ski
         errors = []
         qualities = getattr(mobile, "quality_streams", None)
         meter = getattr(mobile, "spectrum", None)
+        buffer = getattr(mobile, "buffered_streams", None)
+        if buffer is not None:
+            buffer.begin()
         if meter is not None:
             meter.reset()
         if qualities is not None:
@@ -371,6 +423,8 @@ def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, ski
                             qualities.publish(pcm)
                         if meter is not None:
                             meter.accept(block)
+                        if buffer is not None:
+                            buffer.publish(pcm)
                         if monitor:
                             monitor.accept(block)
                         if mobile:
@@ -380,6 +434,8 @@ def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, ski
                 meter.reset()
             if qualities is not None:
                 qualities.end()
+            if buffer is not None:
+                buffer.end()
             encoder.kill()
             pump.join()
             if errors:

@@ -173,6 +173,7 @@ body[data-station-picker="true"] #stations{display:flex}
 body:not([data-role="admin"]) main>section{justify-content:center;gap:0}
 main>section{display:grid;grid-template-columns:1fr 1fr 1fr 1fr 1fr;justify-items:center;gap:0}
 main>section #repeat{grid-column:1;color:var(--accent)}
+main>section #repeat[data-mode="off"]{color:#fff8}
 main>section #past{grid-column:2}
 main>section #play{grid-column:3}
 main>section #next{grid-column:4}
@@ -196,8 +197,8 @@ body.playing #art{animation-play-state:running}
 #live{min-height:24px;line-height:24px}
 #eq{display:none;align-items:center;gap:3px;height:24px;margin-left:10px;vertical-align:middle}
 body.playing #live.onair #eq{display:inline-flex}
-#eq span{display:block;width:3px;height:22px;border-radius:2px;background:var(--accent);transform:scaleY(.10);transition:transform .19s ease-out}
-@media(min-width:900px) and (min-height:540px){#eq span{width:3.5px;height:24px}}
+#eq span{display:block;width:3.5px;height:24px;border-radius:2px;background:var(--accent);transform:scaleY(.10);transition:transform .19s ease-out}
+@media(min-width:900px) and (min-height:540px){#eq span{width:4px;height:26px}}
 @media(prefers-reduced-motion:reduce){body.playing #glow:after,#art,#qualityMenu:not([hidden]){animation:none}#eq span{transition:none}}
 @media(min-width:900px) and (min-height:540px){nav{width:min(100%,900px);justify-self:center;gap:0}nav #quality{flex-direction:row;font-size:16px;gap:12px}}
 
@@ -212,13 +213,13 @@ body.playing #live.onair #eq{display:inline-flex}
 <div id="glow"></div>
 <main>
 <header><span class="row" style="gap:7px"><i data-i="wave"></i>ArtistRadio</span><span class="row"><button id="search" aria-label="Поиск"></button><button id="more" aria-label="Меню"></button></span></header>
-<h1><span id="station">ArtistRadio</span><span id="live"><span id="liveText">ПОДКЛЮЧЕНИЕ</span><span id="eq" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></span></span></h1>
+<h1><span id="station">ArtistRadio</span><span id="live"><span id="liveText">ПОДКЛЮЧЕНИЕ</span><span id="eq" aria-label="Спектр звука"><span title="20 Hz"></span><span title="60 Hz"></span><span title="125 Hz"></span><span title="1 kHz"></span><span title="4 kHz"></span><span title="8 kHz"></span><span title="16 kHz"></span></span></span></h1>
 <div id="art"><i data-i="wave"></i></div>
 <div id="details"><section><div class="clip"><h2 id="song">Прямой эфир</h2><p id="artist"></p><p id="album"></p></div><button id="heart" aria-label="Избранное"></button></section>
 <div id="bar"><div id="fill"></div><input id="seek" type="range" min="0" max="0" step="0.1" value="0" disabled aria-label="Перемотка эфира для всех слушателей"></div><div class="timeline"><small id="elapsed">0:00</small><div class="qualityControls"><small id="fade"></small></div><small id="left"></small></div></div>
 <section><button id="repeat" aria-label="Повтор станции" disabled></button><button id="past" aria-label="История"></button><button id="play" aria-label="Слушать" disabled></button><button id="next" aria-label="Следующий трек в эфире" disabled></button><button id="queue" aria-label="Очередь"></button></section>
 <button id="up"><span class="thumb"><i data-i="wave"></i></span><span class="clip"><small>Далее в эфире</small><b id="upTitle">Очередь пуста</b></span></button>
-<nav><button class="active" id="air">Эфир</button><button id="stations">Станции</button><button id="library">Медиатека</button><div class="qualityWrap" id="qualityWrap"><button id="quality" aria-label="Качество звука" aria-expanded="false" aria-controls="qualityMenu">320 kb/s</button><div id="qualityMenu" role="group" aria-label="Выбрать качество звука" hidden><button id="quality128">128 kb/s</button><button id="quality192">192 kb/s</button><button id="quality320">320 kb/s</button></div></div></nav>
+<nav><button class="active" id="air">Эфир</button><button id="stations">Станции</button><button id="library">Медиатека</button><div class="qualityWrap" id="qualityWrap"><button id="quality" aria-label="Качество звука" aria-expanded="false" aria-controls="qualityMenu">320 kb/s</button><div id="qualityMenu" role="group" aria-label="Выбрать качество звука" hidden><button id="quality128">128 kb/s</button><button id="quality192">192 kb/s</button><button id="quality320">320 kb/s</button><button id="bufferToggle" aria-pressed="false">Буфер 15 с</button></div></div></nav>
 </main>
 <dialog id="panel"><section><h2 id="heading"></h2><button id="close" aria-label="Закрыть">✕</button></section><div id="list"></div></dialog>
 <dialog id="login" aria-labelledby="loginTitle">
@@ -363,6 +364,159 @@ let seekDraft=null,seekGesture=null,seekSending=false
 let repeatSending=false,spectrumRequest=null,spectrumRetryAt=0
 const qualityOptions=['320','192','128']
 let quality='320',playAttempt=0
+const nativeHLS=!!(audio.canPlayType?.('application/vnd.apple.mpegurl')||audio.canPlayType?.('application/x-mpegURL'))
+const mseMP3=!!window.MediaSource?.isTypeSupported?.('audio/mpeg')
+const canBuffer=nativeHLS||mseMP3
+let bufferWanted=canBuffer&&readStorage(localStorage,'arBuffer')!=='off'
+let buffered=null
+const listenerId=()=>Array.from(crypto.getRandomValues(new Uint8Array(12)),n=>n.toString(16).padStart(2,'0')).join('')
+function updateBufferButton(){
+ const b=$('bufferToggle');b.hidden=!canBuffer
+ b.setAttribute('aria-pressed',String(bufferWanted))
+}
+function bufferedAhead(){
+ if(!buffered||!audio.buffered)return 0
+ for(let i=0;i<audio.buffered.length;i++){
+  if(audio.buffered.start(i)<=audio.currentTime+.1&&audio.buffered.end(i)>=audio.currentTime)
+   return Math.max(0,audio.buffered.end(i)-audio.currentTime)
+ }
+ return 0
+}
+function delaySeconds(){
+ if(!buffered||!Number.isFinite(audio.currentTime))return 0
+ if(buffered.native){
+  // Safari's HLS date mapping is available on implementations exposing
+  // getStartDate; otherwise estimate from the playable live window.
+  try{
+   const date=audio.getStartDate?.()
+   if(date&&Number.isFinite(date.getTime())){
+    return Math.max(0,Math.min(60,Date.now()/1000-date.getTime()/1000-audio.currentTime))
+   }
+  }catch{}
+  const range=audio.seekable
+  if(range?.length)return Math.max(0,Math.min(60,range.end(range.length-1)-audio.currentTime+1.5))
+  return 18
+ }
+ if(buffered.base==null)return 18
+ return Math.max(0,Math.min(60,buffered.serverNow+(performance.now()-buffered.localNow)/1000-buffered.base-audio.currentTime))
+}
+function delayed(url){
+ const delay=delaySeconds()
+ return delay>0?url+(url.includes('?')?'&':'?')+'delay='+delay.toFixed(2):url
+}
+function bufferUrl(ctx,mode,extra=''){
+ const base=ctx.stream+(mode==='hls'?'/buffer.m3u8':mode==='packed'?'/buffer.mp3':'')
+ return base+'?quality='+ctx.rate+'&buffer='+mode+'&client='+ctx.client+extra
+}
+function disposeBuffer(){
+ const ctx=buffered
+ buffered=null
+ if(!ctx)return
+ ctx.abort.abort()
+ clearTimeout(ctx.timer)
+ if(ctx.objectURL)URL.revokeObjectURL(ctx.objectURL)
+}
+function bufferFailure(ctx){
+ if(buffered!==ctx)return
+ // A browser that cannot decode the buffered transport can still use
+ // the original MP3 stream. Never switch modes during a network outage.
+ disposeBuffer()
+ resetAudio()
+ playLive(true)
+ note('Буфер недоступен в этом браузере · прямой эфир')
+}
+async function bufferFetch(ctx,url,decode){
+ const request=new AbortController(),abort=()=>request.abort()
+ ctx.abort.signal.addEventListener('abort',abort,{once:true})
+ const timer=setTimeout(abort,10000)
+ try{
+  const response=await fetch(url,{credentials:'same-origin',cache:'no-store',signal:request.signal})
+  if(!response.ok)throw Error('buffer temporarily unavailable')
+  return await response[decode]()
+ }finally{clearTimeout(timer);ctx.abort.signal.removeEventListener('abort',abort)}
+}
+function appendSegment(sb,bytes,ctx){
+ return new Promise((resolve,reject)=>{
+  const finish=err=>{
+   sb.removeEventListener('updateend',done);sb.removeEventListener('error',fail)
+   ctx.abort.signal.removeEventListener('abort',fail)
+   err?reject(err):resolve()
+  }
+  const done=()=>finish(),fail=()=>finish(Error('MP3 append failed'))
+  sb.addEventListener('updateend',done,{once:true});sb.addEventListener('error',fail,{once:true})
+  ctx.abort.signal.addEventListener('abort',fail,{once:true})
+  try{sb.appendBuffer(bytes)}catch(e){finish(e)}
+ })
+}
+async function fillBuffer(ctx){
+ if(buffered!==ctx||ctx.busy)return
+ ctx.busy=true
+ try{
+  if(ctx.sb.updating||ctx.primed&&bufferedAhead()>=18)return
+  const index=await bufferFetch(ctx,bufferUrl(ctx,'index'),'json')
+  if(buffered!==ctx||!index.segments.length)return
+  ctx.serverNow=index.now;ctx.localNow=performance.now()
+  if(ctx.gen&&ctx.gen!==index.gen){
+   // A restarted encoder has a new timeline. Restart media only, not radio.
+   resetAudio();playLive();return
+  }
+  ctx.gen=index.gen
+  if(ctx.next==null){
+   const initial=index.segments.slice(-7)
+   ctx.next=initial[0].seq;ctx.base=initial[0].stamp
+  }
+  if(ctx.next<index.segments[0].seq){resetAudio();playLive();return}
+  for(const seg of index.segments){
+   if(seg.seq<ctx.next)continue
+   if(buffered!==ctx||bufferedAhead()>=21)break
+   const bytes=await bufferFetch(ctx,bufferUrl(ctx,'segment','&gen='+ctx.gen+'&seq='+seg.seq),'arrayBuffer')
+   if(buffered!==ctx)return
+   try{await appendSegment(ctx.sb,bytes,ctx)}catch(e){bufferFailure(ctx);return}
+   ctx.next=seg.seq+1
+  }
+  if(ctx.sb.buffered.length&&audio.currentTime>45&&!ctx.sb.updating){
+   ctx.sb.remove(0,audio.currentTime-15)
+  }
+  if(bufferedAhead()>=15&&!ctx.primed){
+   ctx.primed=true
+   // The media element was started in the click gesture; it may already
+   // have begun playing as bytes arrived. Keep a full reserve before release.
+   audio.muted=false
+   audio.play().catch(()=>{note('Нажми ▶ для продолжения')})
+  }
+ }catch{}finally{
+  ctx.busy=false
+  if(buffered===ctx)ctx.timer=setTimeout(()=>fillBuffer(ctx),ctx.primed?750:350)
+ }
+}
+function startBuffered(){
+ const ctx={native:nativeHLS,stream,rate:quality,client:listenerId(),
+            abort:new AbortController(),base:null,primed:false}
+ buffered=ctx
+ if(ctx.native){
+  audio.src=bufferUrl(ctx,'hls')
+ }else{
+  const ms=new window.MediaSource()
+  ctx.objectURL=URL.createObjectURL(ms)
+  ms.addEventListener('sourceopen',()=>{
+   if(buffered!==ctx)return
+   try{ctx.sb=ms.addSourceBuffer('audio/mpeg');ctx.sb.mode='sequence';fillBuffer(ctx)}
+   catch{bufferFailure(ctx)}
+  },{once:true})
+  audio.src=ctx.objectURL
+  audio.muted=true
+ }
+}
+updateBufferButton()
+$('bufferToggle').onclick=()=>{
+ if(!canBuffer)return
+ bufferWanted=!bufferWanted
+ writeStorage(localStorage,'arBuffer',bufferWanted?'on':'off')
+ updateBufferButton();openQuality(false)
+ if(buffered||!audio.paused&&!audio.ended){resetAudio();playLive()}
+ note(bufferWanted?'Буфер 15 с · звук с задержкой':'Прямой эфир · без буфера')
+}
+
 try{if(qualityOptions.includes(localStorage.arQuality))quality=localStorage.arQuality}catch{}
 function displayQuality(){
  $('quality').innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h7m4 0h7M3 12h12m4 0h2M3 18h3m4 0h11"/><circle cx="12" cy="6" r="2"/><circle cx="17" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg><span>Качество</span>'
@@ -377,7 +531,7 @@ function setQuality(rate){
  if(!qualityOptions.includes(rate))return
  openQuality(false)
  if(quality===rate)return
- const wasPlaying=!audio.paused&&!audio.ended&&!audio.error
+ const wasPlaying=!!buffered||!audio.paused&&!audio.ended&&!audio.error
  quality=rate
  try{localStorage.arQuality=rate}catch{}
  displayQuality()
@@ -426,7 +580,7 @@ async function api(url,method='GET',signal,requestChannel=channel){
  const target=requestChannel==='mix'?url+(url.includes('?')?'&':'?')+'channel=mix':url
  const r=await fetch(target,{method,signal,cache:'no-store',redirect:'error',credentials:'same-origin',
   headers:{'X-ArtistRadio':token||'','X-ArtistRadio-Scope':authScope}})
- if(r.status===403&&url==='/status'&&!signal?.aborted&&requestChannel===channel){
+ if(r.status===403&&url.split('?')[0]==='/status'&&!signal?.aborted&&requestChannel===channel){
   clearKeys(authScope);token='';rememberPending=false
   showLogin()
  }
@@ -473,7 +627,7 @@ async function art(box,id){
  if(old){old.style.opacity=0;setTimeout(()=>{URL.revokeObjectURL(old.src);old.remove()},1500)}
  if(!id)return
  try{
- const blob=await (await api('/cover?id='+id)).blob()
+ const blob=await (await api(delayed('/cover?id='+id))).blob()
  const img=new Image();img.dataset.track=id;img.src=URL.createObjectURL(blob);img.style.opacity=0
  await img.decode()
  if(box.dataset.key!==String(id)){URL.revokeObjectURL(img.src);return}
@@ -503,7 +657,7 @@ async function refreshFavorites(){
 function render(d){
  if(d.favorites_version&&favVersion!==d.favorites_version)refreshFavorites()
  if(d.save_error&&!data.save_error)note('Не удалось сохранить очередь на диск')
- const t=d.current||{},u=d.repeat_next&&channel==='main'?t:(d.queue[0]||{}),p=Math.max(0,d.position||0),n=t.duration||0
+ const t=d.current||{},u=d.buffer_next||(d.repeat_next&&channel==='main'?t:(d.queue[0]||{})),p=Math.max(0,d.position||0),n=t.duration||0
  document.body.dataset.role=d.role
  document.body.dataset.stationPicker=String(!!d.station_picker)
  stream=channel==='mix'?'/listen/mix':'/listen'
@@ -526,16 +680,17 @@ function render(d){
  updateSeek(d)
  drawClock()
  $('fade').textContent=d.fade?'Crossfade':''
- $('upTitle').textContent=u.title||'Очередь пуста'
+ $('upTitle').textContent=(!buffered&&d.next_station?'Станция: '+d.next_station:u.title)||'Очередь пуста'
  updateRepeat(d)
  $('play').disabled=channel==='mix'&&!d.live&&audio.paused;$('next').disabled=channel==='mix'||!d.live||d.fade||!!d.pending
  if(d.pending)$('liveText').textContent='СМЕНА СТАНЦИИ'
+ if(buffered&&d.live&&!d.pending)$('liveText').textContent='В ЭФИРЕ · '+Math.floor(bufferedAhead())+' С БУФЕР'
  if((d.failed_requests||0)>(data.failed_requests??d.failed_requests))note('Не удалось прочитать заказанную песню.')
  if(panel.open&&$('heading').textContent==='Очередь'&&!dragging&&queueStamp!==stamp(d))drawQueue(d)
  if(panel.open&&$('heading').textContent==='Медиатека')syncSongs(d)
  if(d.switch_error&&d.switch_error!==data.switch_error)note('Не удалось прочитать треки. Продолжаем прежнюю станцию.')
  if(panel.open&&$('heading').textContent==='Станции')markStations(d)
- art($('art'),t.id);art(document.querySelector('.thumb'),u.id)
+ art($('art'),t.id);art(document.querySelector('.thumb'),!buffered&&d.next_station?null:u.id)
  if(t.id!==data.current?.id)nowPlaying(t)
  syncPosition()
  data=d
@@ -544,12 +699,13 @@ function drawClock(){
  if(!anchor||document.hidden)return
  const age=(performance.now()-anchor.at)/1000
  const n=anchor.duration
- const p=seekDraft?seekDraft.position:Math.min(n||Infinity,anchor.start+(anchor.live?Math.min(age,10):0))
+ const reserve=buffered&&!audio.paused&&!audio.error&&bufferedAhead()>0
+ const p=seekDraft?seekDraft.position:Math.min(n||Infinity,anchor.start+(anchor.live?Math.min(age,reserve?60:10):0))
  if(!seekDraft)$('seek').value=p
  $('elapsed').textContent=clock(p)
  $('left').textContent=n?'−'+clock(Math.max(0,n-Math.floor(p))):''
  $('fill').style.width=(n?Math.min(100,p/n*100):0)+'%'
- if(age>=10&&anchor.live){
+ if(age>=10&&anchor.live&&!reserve){
   offline()
   $('liveText').textContent='НЕТ ДАННЫХ ЭФИРА'
   $('next').disabled=true
@@ -566,9 +722,13 @@ async function poll(){
  activePoll=request
  const timeout=setTimeout(()=>request.abort(),4500)
  try{
-  const fresh=await (await api('/status','GET',request.signal)).json()
+  const fresh=await (await api(delayed('/status'),'GET',request.signal)).json()
   if(activePoll===request&&!request.signal.aborted){
    render(fresh)
+   if(buffered&&fresh.live&&(audio.error||audio.ended||(buffered.lastPlaybackAt&&!audio.paused&&bufferedAhead()<.1&&performance.now()-buffered.lastPlaybackAt>20000))&&performance.now()>(buffered.retryAt||0)){
+    resetAudio();playLive()
+    if(buffered)buffered.retryAt=performance.now()+8000
+   }
    if(rememberPending){
     rememberPending=false
     rememberAccess().catch(e=>note(e.message))
@@ -577,7 +737,7 @@ async function poll(){
  }catch(e){
   if(activePoll!==request||loginShown)return
   offline()
-  $('liveText').textContent='СИНХРОНИЗАЦИЯ'
+  $('liveText').textContent=buffered&&!audio.paused&&bufferedAhead()>0?'БУФЕР · НЕТ СВЯЗИ':'СИНХРОНИЗАЦИЯ'
   $('next').disabled=true
   if(!data.error&&!request.signal.aborted)note(e.message)
   data.error=true
@@ -593,9 +753,9 @@ function reconnect(){
 }
 function updateRepeat(d){
  const one=d.repeat==='one',button=$('repeat')
- const mode=one?'one':'station'
+ const mode=one?'one':d.repeat==='off'?'off':'station'
  if(button.dataset.mode!==mode){button.innerHTML=icon(one?'repeatOne':'repeat');button.dataset.mode=mode}
- const label=one?'Повтор трека · нажми для повтора станции':'Повтор станции · нажми для повтора одного трека'
+ const label=one?'Повтор трека · нажми для повтора станции':mode==='off'?'Повтор выключен · следующая станция · нажми для повтора трека':'Повтор станции · нажми для перехода к следующей станции'
  button.setAttribute('aria-label',label)
  button.title=label
  button.disabled=repeatSending||channel!=='main'||d.role!=='admin'||!d.live||!d.current||!!d.pending||!!d.error
@@ -619,7 +779,7 @@ async function pollSpectrum(){
  spectrumRequest=request
  const timeout=setTimeout(()=>request.abort(),1500)
  try{
-  const result=await(await api('/spectrum','GET',request.signal,target)).json()
+  const result=await(await api(delayed('/spectrum'),'GET',request.signal,target)).json()
   if(spectrumRequest===request&&!request.signal.aborted&&target===channel&&!audio.paused&&!document.hidden)drawSpectrum(result.levels)
  }catch{if(spectrumRequest===request){drawSpectrum();spectrumRetryAt=performance.now()+2000}}
  finally{clearTimeout(timeout);if(spectrumRequest===request)spectrumRequest=null}
@@ -641,27 +801,32 @@ function playback(on){
   poll()
  }
 }
-function playLive(){
+function playLive(forceDirect=false){
  if(!stream || !audio.paused && !audio.error && !audio.ended)return
+ if(buffered&&!buffered.native&&!buffered.primed)return
  try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}
  // Rejoin the live point on an explicit Play, never while paused.
  const attempt=++playAttempt
- audio.src=stream+'?quality='+quality
- audio.play().catch(()=>{if(attempt!==playAttempt)return;if(audio.paused)playback(false);note('Не удалось запустить поток')})
+ if(bufferWanted&&!forceDirect){try{startBuffered();$('play').innerHTML=icon('pause');$('play').ariaLabel='Отменить загрузку';note('Загрузка буфера…')}catch{disposeBuffer();audio.src=stream+'?quality='+quality}}
+ else audio.src=stream+'?quality='+quality
+ audio.play().catch(()=>{if(attempt!==playAttempt)return;if(buffered){disposeBuffer();audio.muted=false}if(audio.paused)playback(false);note('Не удалось запустить поток')})
 }
 function resetAudio(){
  playAttempt++
+ disposeBuffer()
+ audio.muted=false
  audio.pause()
  audio.removeAttribute('src');audio.load()
 }
 function pauseLocal(){
  playAttempt++
- audio.pause()
+ if(buffered){disposeBuffer();audio.muted=false;audio.pause()}
+ else audio.pause()
  playback(false)
 }
 function tune(target){
  if(channel===target)return
- const wasPlaying=!audio.paused&&!audio.ended&&!audio.error
+ const wasPlaying=!!buffered||!audio.paused&&!audio.ended&&!audio.error
  const directory=data
  if(activePoll)activePoll.abort()
  activePoll=null
@@ -684,30 +849,41 @@ function tune(target){
  if(wasPlaying&&live)playLive()
  reconnect()
 }
-audio.onplaying=()=>{if(!audio.paused)playback(true)}
-audio.onpause=()=>{if(audio.paused&&!holdCard)playback(false)}
-audio.addEventListener('timeupdate',()=>{if(document.hidden)poll()})
+audio.onplaying=()=>{
+ if(buffered&&!buffered.native&&!buffered.primed){
+  audio.pause()
+  note('Загрузка буфера…')
+  return
+ }
+ if(!audio.paused){if(buffered)buffered.lastPlaybackAt=performance.now();playback(true)}
+}
+audio.onpause=()=>{if(audio.paused&&!holdCard&&(!buffered||buffered.native||buffered.primed))playback(false)}
+audio.addEventListener('timeupdate',()=>{if(buffered&&!audio.paused&&audio.currentTime!==buffered.lastMediaTime){buffered.lastMediaTime=audio.currentTime;buffered.lastPlaybackAt=performance.now()}if(document.hidden)poll()})
 if(navigator.mediaSession){
- const handlers={play:playLive,
+ const handlers={play:()=>playLive(),
                  pause:pauseLocal,seekbackward:null,seekforward:null,seekto:null}
  for(const [action,handler] of Object.entries(handlers)){
   try{navigator.mediaSession.setActionHandler(action,handler)}catch{}
  }
 }
-audio.onerror=()=>{playing(false);note('Поток недоступен. Проверь Icecast.')}
+audio.onerror=()=>{
+ if(buffered&&audio.error?.code===4){bufferFailure(buffered);return}
+ if(buffered){playing(false);note('Связь потеряна · восстановление после подключения');return}
+ playing(false);note('Поток недоступен. Проверь Icecast.')
+}
 $('play').onclick=()=>{
- if(!audio.paused&&!audio.error&&!audio.ended)pauseLocal()
+ if(buffered||!audio.paused&&!audio.error&&!audio.ended)pauseLocal()
  else playLive()
 }
 $('repeat').onclick=async()=>{
  if($('repeat').disabled)return
- const mode=data.repeat==='one'?'station':'one'
+ const mode=data.repeat==='one'?'station':data.repeat==='station'?'off':'one'
  repeatSending=true;updateRepeat(data)
  try{
   const result=await(await api('/repeat?mode='+mode,'POST')).json()
   if(channel==='main'){
    data.repeat=result.repeat
-   note(result.repeat==='one'?'Повтор одного трека в эфире':'Повтор станции')
+   note(result.repeat==='one'?'Повтор одного трека в эфире':result.repeat==='off'?'После станции — следующая станция':'Повтор станции')
   }
  }catch(e){note(e.message)}
  finally{repeatSending=false;updateRepeat(data);reconnect()}
@@ -1119,12 +1295,15 @@ seekInput.addEventListener('change',async()=>{
  updateSeek(data)
  try{
   await api('/seek?id='+encodeURIComponent(draft.id)+'&position='+encodeURIComponent(draft.position),'POST')
-  note('Перемотка для всех слушателей')
+  note(buffered?'Перемотка эфира · услышишь после буфера':'Перемотка для всех слушателей')
  }catch(e){note(e.message)}finally{seekSending=false;reconnect()}
 })
 poll();setInterval(poll,900);setInterval(drawClock,250);setInterval(pollSpectrum,200)
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stopSpectrum();reconnect()})
-window.addEventListener('online',reconnect)
+window.addEventListener('online',()=>{
+ if(buffered&&audio.error){resetAudio();playLive();if(buffered)buffered.retryAt=performance.now()+8000}
+ reconnect()
+})
 window.addEventListener('pageshow',e=>{if(e.persisted)reconnect()})
 </script></html>
 '''

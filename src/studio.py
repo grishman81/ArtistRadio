@@ -463,7 +463,7 @@ class Studio:
         if self.mobile:
             with self.mobile.lock:
                 artist = self.mobile.stations.get(self.mobile.active)
-                count = self.mobile.listeners
+                count = self.mobile.listeners + self.mobile.buffered_streams.listener_count()
             count_text=f"Слушают: {count}"
             if self.count.get()!=count_text:
                 self.count.set(count_text)
@@ -515,3 +515,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

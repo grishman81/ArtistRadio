@@ -19,6 +19,7 @@ from src.mobile_page import PAGE
 from src.mobile_pwa import MANIFEST, SESSION_AGE, SESSION_COOKIES, icon_png, issue_session, session_valid
 from src.streaming.direct import SeekControl, SpectrumMeter, broadcast
 from src.streaming.quality import QUALITIES, QualityStreams, QualityUnavailable
+from src.streaming.buffered import BufferedStreams
 
 
 def key(track):
@@ -143,6 +144,43 @@ def station_title(groups, name):
 
 
 
+def remember_audio(channel, force=False):
+    now=time.monotonic()
+    if force or not channel.timeline or now-channel.timeline[-1][0]>=.5:
+        channel.timeline.append((now,dict(station=channel.state["station"],
+            current=channel.state["current"],position=channel.state["position"],
+            fade=channel.state["fade"],queue=list(channel.state["queue"]),
+            audio_seek=channel.seek_control.snapshot() if hasattr(channel,"seek_control") else {})))
+
+
+def past_audio(channel, delay):
+    if not channel or not delay:
+        return None
+    target=time.monotonic()-delay
+    with channel.lock:
+        for stamp,state in reversed(channel.timeline):
+            if stamp<=target and target-stamp<=2:
+                return dict(state,position=state["position"]+min(.5,max(0,target-stamp)))
+    return None
+
+
+def recently_aired(channel, uid, delay):
+    if not channel or not delay or not uid:
+        return False
+    cutoff=time.monotonic()-65
+    with channel.lock:
+        return any(stamp>=cutoff and (state["current"] or {}).get("id")==uid
+                   for stamp,state in channel.timeline)
+
+
+def audio_delay(query):
+    try:
+        delay=float(query.get("delay",["0"])[0])
+        return delay if 0<delay<=60 else 0
+    except (ValueError,TypeError):
+        return 0
+
+
 class MixChannel:
     """A read-only rotation with its own encoder, stop event and timeline."""
     def __init__(self, tracks, port, mount, bitrate, fade):
@@ -150,6 +188,8 @@ class MixChannel:
         self.port, self.mount, self.bitrate, self.fade = port, mount, bitrate, fade
         self.stop = threading.Event()
         self.quality_streams = QualityStreams()
+        self.buffered_streams = BufferedStreams()
+        self.timeline = deque(maxlen=180)
         self.spectrum = SpectrumMeter()
         self.skip = threading.Event()  # Never exposed to control endpoints.
         self.lock = threading.Lock()
@@ -180,19 +220,21 @@ class MixChannel:
             self.updated = time.monotonic()
             self.error = ""
             self.state.update(current=current, position=0, fade=bool(self.fade_end))
+            remember_audio(self, force=True)
 
     def advance(self, frames):
         with self.lock:
             self.frames += frames
             self.updated = time.monotonic()
             self.state.update(position=max(0,self.frames)/self.rate, fade=self.frames < self.fade_end)
+            remember_audio(self)
 
     def snapshot(self):
         with self.lock:
             live = (not self.stop.is_set() and self.updated is not None
                     and time.monotonic()-self.updated < 10)
             return dict(self.state, live=live, seekable=False, seek_revision=self.revision,
-                        error_message=self.error, listeners=self.listeners,
+                        error_message=self.error, listeners=self.listeners+self.buffered_streams.listener_count(),
                         running=self.running, count=len(self.tracks))
 
     def start(self, password):
@@ -228,6 +270,7 @@ class MixChannel:
     def close(self):
         self.stop.set()
         self.quality_streams.end()
+        self.buffered_streams.end()
 
 
 class Mobile:
@@ -237,6 +280,8 @@ class Mobile:
             raise ValueError("Укажи локальный IPv4 компьютера")
         self.root, self.skip = root, skip
         self.quality_streams = QualityStreams()
+        self.buffered_streams = BufferedStreams()
+        self.timeline = deque(maxlen=180)
         self.spectrum = SpectrumMeter()
         self.seek_control=seek_control or SeekControl()
         self.lock = threading.Lock()
@@ -293,7 +338,8 @@ class Mobile:
         for _, row in self.folder_catalog.search:
             row["album_id"] = self.album_ids[id(self.tracks[row["id"]])]
         self.pending = None
-        self.repeat_one = False
+        self.repeat_mode = "station"
+        self.rotation_boundary=False
         self.switch_error = None
         self.thumbnail = lru_cache(maxsize=100)(self._thumbnail)
         self.history = deque(maxlen=40)
@@ -310,19 +356,24 @@ class Mobile:
         with self.lock:
             self.active = next((uid for uid,name in self.stations.items() if name==artist),None)
             self.pending = self.switch_error = None
-            self.repeat_one = False
+            self.repeat_mode = "station"
+            self.rotation_boundary=False
             self.updated = None
+            self.timeline.clear()
             self.state.update(station=station_title(self.artists,artist)+" Radio",
                               current=None,queue=[],position=0,fade=False)
             self.seek_control.reset()
 
     def stop_main(self):
         self.quality_streams.end()
+        self.buffered_streams.end()
         self.spectrum.reset()
         with self.lock:
             self.updated = None
+            self.timeline.clear()
             self.pending = self.switch_error = None
-            self.repeat_one = False
+            self.repeat_mode = "station"
+            self.rotation_boundary=False
             for uid in reversed([k for k in (self.inflight,self.immediate) if k]):
                 if uid not in self.requests:
                     self.requests.appendleft(uid)
@@ -489,24 +540,46 @@ class Mobile:
             return 200, {}
 
     def set_repeat(self, mode):
-        if mode not in ("one", "station"):
+        if mode not in ("one", "station", "off"):
             return 400
         with self.lock:
             if not self.live() or not self.state["current"] or self.pending is not None:
                 return 409
-            self.repeat_one = mode == "one"
+            self.repeat_mode = mode
             return 200
 
     def repeat_track(self):
         with self.lock:
-            if (self.repeat_one and self.pending is None and self.immediate is None
+            if (self.repeat_mode == "one" and self.pending is None and self.immediate is None
                     and self.inflight is None and not self.skip.is_set()):
                 return self.tracks.get((self.state["current"] or {}).get("id"))
         return None
 
+    def next_station_id(self):
+        ids=list(self.stations)
+        if len(ids)<2 or self.active not in ids:
+            return None
+        return ids[(ids.index(self.active)+1)%len(ids)]
+
+    def set_rotation_boundary(self, boundary):
+        with self.lock:
+            self.rotation_boundary=boundary
+
+    def advance_station(self):
+        """Advance in the same natural folder order as the station directory."""
+        with self.lock:
+            if self.repeat_mode!="off" or self.pending is not None or self.immediate or self.inflight:
+                return None
+            target=self.next_station_id()
+            if target is None:
+                return None
+            self.pending=target
+            self.switch_error=None
+            return target,self.artists[self.stations[target]]
+
     def repeat_failed(self):
         with self.lock:
-            self.repeat_one = False
+            self.repeat_mode = "station"
 
     def take_track(self):
         with self.lock:
@@ -534,9 +607,11 @@ class Mobile:
             auto = self.state["queue"]
             if queue and auto and queue[-1]["id"] == auto[0]["id"]:
                 auto = []
+            next_id=self.next_station_id() if (self.repeat_mode=="off" and self.rotation_boundary and not queue and self.pending is None) else None
             return dict(self.state, queue=queue + auto, live=self.live(),
-                        repeat="one" if self.repeat_one else "station",
-                        repeat_next=bool(self.repeat_one and self.state["current"]
+                        next_station=station_title(self.artists,self.stations[next_id]) if next_id else None,
+                        repeat=self.repeat_mode,
+                        repeat_next=bool(self.repeat_mode == "one" and self.state["current"]
                                          and self.pending is None and self.immediate is None
                                          and self.inflight is None and not self.skip.is_set()),
                         active=self.active, pending=self.pending, switch_error=self.switch_error,
@@ -624,7 +699,8 @@ class Mobile:
         current = info(track, playing=True)
         with self.lock:
             if switched is not None:
-                self.repeat_one = False
+                if self.repeat_mode == "one":
+                    self.repeat_mode = "station"
                 self.active = switched
                 self.state["station"] = station_title(self.artists, self.stations[switched]) + " Radio"
                 self.pending = None
@@ -639,6 +715,7 @@ class Mobile:
             self.history.appendleft(self.state["current"])
             self.seek_control.begin(track.duration,ready=not bool(tail))
             self.updated = time.monotonic()
+            remember_audio(self, force=True)
 
     def advance(self, frames):
         with self.lock:
@@ -646,12 +723,14 @@ class Mobile:
             self.state.update(position=max(0, self.frames)/self.rate,
                               fade=self.frames < self.fade_end)
             self.updated = time.monotonic()
+            remember_audio(self)
 
     def live(self):
         return not self.closed and self.updated is not None and time.monotonic()-self.updated < 10
 
     def close(self):
         self.quality_streams.end()
+        self.buffered_streams.end()
         with self.lock:
             self.closed = True
             self.seek_control.reset()
@@ -795,7 +874,10 @@ class Handler(BaseHTTPRequestHandler):
         mount = channel.mount
         def closed():
             return p.closed or (mix and channel.stop.is_set())
-        requested = (query or {}).get("quality")
+        query=query or {}
+        if "buffer" in query:
+            return self.listen_buffer(channel, mix, query)
+        requested = query.get("quality")
         if requested is not None:
             if len(requested) != 1 or requested[0] not in tuple(map(str, QUALITIES)):
                 return self.send(400)
@@ -836,6 +918,45 @@ class Handler(BaseHTTPRequestHandler):
                 with channel.lock:
                     channel.listeners -= 1
             upstream.close()
+
+    def listen_buffer(self, channel, mix, query):
+        rate=query.get("quality",["320"])
+        mode=query.get("buffer")
+        if len(rate)!=1 or rate[0] not in tuple(map(str,QUALITIES)) or len(mode)!=1:
+            return self.send(400)
+        rate=int(rate[0])
+        client=query.get("client",[""])[0]
+        if client and not re.fullmatch(r"[a-f0-9]{24}",client):
+            return self.send(400)
+        try:
+            if mode[0] in ("hls","index"):
+                variant=channel.buffered_streams.get(rate)
+                if variant is None:
+                    return self.send(503)
+                segments=variant.ready(6,22) if mode[0]=="hls" else variant.ready()
+                if not segments:
+                    return self.send(503)
+                channel.buffered_streams.touch_client(client)
+                if mode[0]=="hls":
+                    path="/listen/mix/buffer.mp3" if mix else "/listen/buffer.mp3"
+                    return self.send(200,variant.playlist(segments,path,client).encode(),
+                                     "application/vnd.apple.mpegurl")
+                return self.send(200,json.dumps(variant.index(segments)).encode())
+            if mode[0] in ("segment","packed"):
+                generation=query.get("gen",[""])[0]
+                seq=query.get("seq",[""])[0]
+                if not seq.isdecimal() or len(seq)>12:
+                    return self.send(400)
+                variant=channel.buffered_streams.existing(rate,generation)
+                segment=variant.segment(int(seq)) if variant else None
+                if segment is None:
+                    return self.send(404)
+                channel.buffered_streams.touch_client(client)
+                return self.send(200,segment.packed() if mode[0]=="packed" else segment.data,
+                                 "audio/mpeg")
+        except OSError:
+            return self.send(503)
+        return self.send(400)
 
     def listen_variant(self, channel, listener, closed, bitrate):
         started = False
@@ -921,8 +1042,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, MANIFEST, "application/manifest+json")
         if url.path in ("/icon-180.png", "/icon-192.png", "/icon-512.png"):
             return self.send(200, icon_png(int(url.path[6:-4])), "image/png")
-        if url.path in ("/listen","/listen/mix"):
-            return self.listen(url.path=="/listen/mix",parse_qs(url.query,keep_blank_values=True))
+        if url.path in ("/listen","/listen/mix","/listen/buffer.m3u8","/listen/mix/buffer.m3u8",
+                        "/listen/buffer.mp3","/listen/mix/buffer.mp3"):
+            return self.listen(url.path.startswith("/listen/mix"),parse_qs(url.query,keep_blank_values=True))
         role = self.role()
         if role is None:
             return self.send(403)
@@ -933,12 +1055,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403)
         if url.path == "/spectrum":
             channel = p.mix if mix else p
-            levels = channel.spectrum.snapshot() if channel is not None else [0.] * 6
+            levels = channel.spectrum.snapshot(audio_delay(query)) if channel is not None else [0.] * 7
             return self.send(200, json.dumps({"levels": levels}, separators=(",",":")).encode())
         if mix:
             if url.path == "/status":
                 result = p.mix.snapshot() if p.mix else dict(station="ArtistRadio MIX",
                     current=None,queue=[],position=0,fade=False,live=False,seekable=False)
+                older=past_audio(p.mix,audio_delay(query))
+                if older:
+                    older.pop("audio_seek",None)
+                    result.update(older)
                 for field in ("error_message","listeners","count"):
                     result.pop(field,None)
                 result.update(role="guest",channel="mix",stream="/listen/mix")
@@ -954,7 +1080,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(403)
             else:
                 current = (p.mix.snapshot()["current"] or {}) if p.mix else {}
-                if query.get("id",[""])[0] != current.get("id"):
+                uid=query.get("id",[""])[0]
+                if uid!=current.get("id") and not recently_aired(p.mix,uid,audio_delay(query)):
                     return self.send(403)
         if role == "guest" and url.path not in ("/status","/cover"):
             return self.send(403)
@@ -964,6 +1091,15 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(url.query)
         if url.path == "/status":
             result = p.snapshot()
+            older=past_audio(p,audio_delay(query))
+            if older:
+                old_seek=older.pop("audio_seek",{})
+                if old_seek.get("seek_id")!=result.get("seek_id") or old_seek.get("seek_revision")!=result.get("seek_revision"):
+                    result["seekable"]=False
+                # Queue mutations always use live data. The separate next
+                # card may show the delayed station's next track.
+                result["buffer_next"]=(older.pop("queue") or [{}])[0]
+                result.update(older)
             self.grant_audio = "both" if role == "admin" else True
             result["role"] = role
             result["stream"] = "/listen"
@@ -1019,7 +1155,8 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/cover":
             try:
                 uid = query.get("id", [""])[0]
-                if role == "guest" and not mix and uid != (p.state["current"] or {}).get("id"):
+                if (role=="guest" and not mix and uid!=(p.state["current"] or {}).get("id")
+                        and not recently_aired(p,uid,audio_delay(query))):
                     return self.send(403)
                 data = cover(p, uid) or b""
             except OSError:

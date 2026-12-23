@@ -192,8 +192,8 @@ class RolesTest(unittest.TestCase):
         p=self.player
         p.mix=MixChannel(list(p.tracks.values()),p.port,"/radio-mix",320,5)
         t=np.arange(BLOCK)/RATE
-        bass=(np.sin(2*np.pi*70*t)*18000).astype("<i2")
-        treble=(np.sin(2*np.pi*8000*t)*18000).astype("<i2")
+        bass=(np.sin(2*np.pi*20*t)*18000).astype("<i2")
+        treble=(np.sin(2*np.pi*16000*t)*18000).astype("<i2")
         # Inverted stereo channels must not cancel the analysis.
         p.spectrum.accept(np.column_stack((bass,-bass)))
         p.mix.spectrum.accept(np.column_stack((treble,treble)))
@@ -202,7 +202,7 @@ class RolesTest(unittest.TestCase):
             code,raw,_=self.call("/spectrum",role)
             self.assertEqual(code,200)
             vals=json.loads(raw)["levels"]
-            self.assertEqual(len(vals),6)
+            self.assertEqual(len(vals),7)
             self.assertGreater(vals[0],.6)
             self.assertGreater(vals[0],max(vals[1:]))
         self.assertEqual(self.call("/spectrum","mix")[0],403)
@@ -212,7 +212,7 @@ class RolesTest(unittest.TestCase):
         self.assertGreater(vals[-1],.6)
         self.assertGreater(vals[-1],max(vals[:-1]))
         p.spectrum.reset()
-        self.assertEqual(json.loads(self.call("/spectrum","guest")[1])["levels"],[0]*6)
+        self.assertEqual(json.loads(self.call("/spectrum","guest")[1])["levels"],[0]*7)
 
     @unittest.skipUnless(shutil.which("ffmpeg"),"requires FFmpeg")
     def test_repeat_real_audio_preserves_rotation_and_manual_skip(self):
