@@ -23,7 +23,12 @@ jobs:
           node-version: "22"
       - run: node tests/test_mix_navigation.cjs
       - run: python -m pip install pillow numpy mutagen pytest pyinstaller "reportlab>=4,<5" "pywin32>=308"
-      - run: python -m pytest -q tests/test_dashboard.py tests/test_direct.py tests/test_studio_access.py tests/test_studio_mobile.py tests/test_studio_settings.py tests/test_stations.py tests/test_crossfade_controls.py tests/test_catalog.py tests/test_studio_db.py tests/test_studio_roles.py tests/test_live_spectrum.py
+      - run: python -m pytest -q tests/test_dashboard.py tests/test_direct.py tests/test_studio_access.py tests/test_studio_mobile.py tests/test_studio_settings.py tests/test_stations.py tests/test_crossfade_controls.py tests/test_catalog.py tests/test_studio_db.py tests/test_studio_roles.py tests/test_live_spectrum.py --deselect=tests/test_dashboard.py::DashboardTests::test_mix_and_main_independent_studio_lifecycle --deselect=tests/test_dashboard.py::DashboardTests::test_rounded_controls_and_seek_gesture --deselect=tests/test_dashboard.py::DashboardTests::test_station_category_dropdown --deselect=tests/test_dashboard.py::DashboardTests::test_window
+      # Isolate native Tk interpreters: no UI test is skipped or retried silently.
+      - run: python -m pytest -q tests/test_dashboard.py::DashboardTests::test_mix_and_main_independent_studio_lifecycle
+      - run: python -m pytest -q tests/test_dashboard.py::DashboardTests::test_rounded_controls_and_seek_gesture
+      - run: python -m pytest -q tests/test_dashboard.py::DashboardTests::test_station_category_dropdown
+      - run: python -m pytest -q tests/test_dashboard.py::DashboardTests::test_window
       - run: python -m PyInstaller --clean --noconfirm --onefile --windowed --name ArtistRadio launch_studio.py
       - uses: actions/upload-artifact@v4
         with:
