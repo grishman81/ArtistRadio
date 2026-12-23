@@ -290,7 +290,7 @@ class Dashboard:
         label(logo,"ArtistRadio",21,FG,True).pack(anchor="w")
         label(logo,"STUDIO  2.0",11,MUTED,True).pack(anchor="w",pady=(1,0))
         self.nav={}
-        for title,icon in [("Эфир","◉"),("Станции","▦"),("Медиатека","♫"),("Очередь","☷"),("Избранное","♡"),("История","◷")]:
+        for title,icon in [("Эфир","◉"),("MIX","♫"),("Станции","▦"),("Медиатека","♫"),("Очередь","☷"),("Избранное","♡"),("История","◷")]:
             b=button(sidebar,icon+"   "+title,lambda t=title:self.view(t))
             b.configure(style="Selected.TButton" if title=="Эфир" else "Navigation.TButton")
             b.pack(fill="x",pady=3)
@@ -445,6 +445,9 @@ class Dashboard:
             return
         self.home.pack_forget()
         s=self.s
+        if title=="MIX":
+            self.mix_view()
+            return
         station=title=="Станции"
         library=title=="Медиатека"
         w=self.popup=RoundedPanel(self.content,padx=20,pady=18)
@@ -548,7 +551,7 @@ class Dashboard:
                 following.configure(state="normal" if offset+500<total else "disabled")
                 data=data[offset:offset+500]
                 for row in data:
-                    name="▸  "+row["name"] if row["kind"]=="folder" else "♫  "+row["filename"]
+                    name="▸  "+row["name"] if row["kind"]=="folder" else "♫  "+row["display_name"]
                     details="Папка" if row["kind"]=="folder" else (row.get("location","") if term else row.get("artist",""))
                     add_row(row,name,details)
                 note.configure(text=msg or (f"Элементов: {total}  ·  {offset+1}–{offset+len(rows)}" if total else "Нет музыкальных файлов"))
@@ -678,6 +681,64 @@ class Dashboard:
             prev.pack(side="right")
         query.trace_add("write",search_changed if library else refresh)
         refresh()
+
+    def mix_view(self):
+        s=self.s
+        w=self.popup=RoundedPanel(self.content,padx=22,pady=20)
+        w.pack(fill="both",expand=True)
+        heading=tk.Frame(w,bg=PANEL)
+        heading.pack(fill="x")
+        label(heading,"ArtistRadio MIX",26,FG,True).pack(side="left")
+        self.mix_live=label(heading,"○  ОСТАНОВЛЕН",14,MUTED,True)
+        self.mix_live.pack(side="right")
+        label(w,"Вся медиатека · случайный порядок · без перемотки и заявок",15,MUTED).pack(fill="x",pady=(8,18))
+        card=RoundedPanel(w,bg=WELL,padx=18,pady=16,radius=14,border=None)
+        card.pack(fill="x")
+        label(card,"Сейчас в эфире",13,MUTED).pack(fill="x")
+        self.mix_song=label(card,"—",24,FG,True,wraplength=620,justify="left")
+        self.mix_song.pack(fill="x",pady=(8,4))
+        self.mix_artist=label(card,"",16,MUTED,wraplength=620,justify="left")
+        self.mix_artist.pack(fill="x")
+        self.mix_details=label(card,"",14,MUTED)
+        self.mix_details.pack(fill="x",pady=(12,0))
+        self.mix_toggle=button(w,"▶   Запустить MIX",s.toggle_mix,True)
+        self.mix_toggle.pack(fill="x",pady=(18,12))
+        label(w,"Ссылка на MIX",16,FG,True).pack(fill="x",pady=(7,4))
+        self.mix_link=label(w,"Ссылка появится после запуска",14,MUTED,wraplength=650,justify="left")
+        self.mix_link.pack(fill="x",pady=(0,8))
+        self.mix_copy=button(w,"Копировать ссылку MIX",s.copy_mix_link)
+        self.mix_copy.pack(anchor="w")
+        self.mix_message=label(w,"",14,RED,wraplength=650,justify="left")
+        self.mix_message.pack(fill="x",pady=(14,0))
+        self.refresh_mix()
+
+    def refresh_mix(self):
+        s=self.s
+        m=s.mix
+        snap=m.snapshot() if m else {}
+        running=s.mix_running()
+        live=snap.get("live",False)
+        stopping=bool(m and m.stop.is_set())
+        t=snap.get("current") or {}
+        configure_changed(self.mix_live,text="●  В ЭФИРЕ" if live else
+                         "○  ПОДКЛЮЧЕНИЕ" if running and not stopping else
+                         "○  ОСТАНОВЛЕН",fg=RED if live else MUTED)
+        configure_changed(self.mix_song,text=t.get("title","MIX ещё не запущен"))
+        configure_changed(self.mix_artist,text=t.get("artist",""))
+        count=snap.get("count",sum(map(len,s.artists.values())))
+        position=clock(snap.get("position",0))
+        duration=clock(t.get("duration") or 0)
+        configure_changed(self.mix_details,text=f"Треков: {count}  ·  Слушают: {snap.get('listeners',0)}  ·  {position} / {duration}")
+        configure_changed(self.mix_toggle,text="■   Остановить MIX" if running else "▶   Запустить MIX",
+                         state="disabled" if stopping or (s.busy and not s.main_active) else "normal")
+        url=s.mix_url()
+        configure_changed(self.mix_link,text=url.partition("#")[0]+"#••••••••" if url else "Ссылка появится после запуска")
+        configure_changed(self.mix_copy,state="normal" if url else "disabled")
+        error=snap.get("error_message")
+        msg=("Icecast: "+error+" · Повтор через 5 с") if running and error else s.mix_notice
+        if live and msg=="MIX подключается к Icecast…":
+            msg=""
+        configure_changed(self.mix_message,text=msg)
 
     def seek_fraction(self,x,duration):
         return max(0,min(1,(x-5)/max(1,self.graph.winfo_width()-10)))*duration
@@ -818,16 +879,18 @@ class Dashboard:
         t=m.track
         snap=p.snapshot() if p else {}
         live=m.started is not None
-        if getattr(self,"busy_state",None)!=s.busy:
-            self.busy_state=s.busy
+        busy_state=(s.busy,s.mix_running())
+        if getattr(self,"busy_state",None)!=busy_state:
+            self.busy_state=busy_state
             for i,widget in enumerate(self.inputs):
-                widget.state(["disabled"] if s.busy else ["!disabled"])
-                if i<2 and not s.busy:
+                disabled=s.busy or (i!=0 and s.mix_running())
+                widget.state(["disabled"] if disabled else ["!disabled"])
+                if i<2 and not disabled:
                     widget.state(["readonly"])
         configure_changed(self.play,text=("■   Остановить эфир" if s.next.instate(["!disabled"]) else "Отменить") if s.busy
                             else "▶   Начать эфир" if tracks else "Настроить")
         url=s.selected_url()
-        for b,enabled in [(self.scan,not s.busy),(self.next,live and not snap.get("fade")),
+        for b,enabled in [(self.scan,not s.busy and not s.mix_running()),(self.next,live and not snap.get("fade")),
                           (self.heart,p and t),(self.copy,url),(self.qr,url)]:
             configure_changed(b,state="normal" if enabled else "disabled")
         liked=p and t and key(t) in p.favorites
@@ -843,6 +906,8 @@ class Dashboard:
         configure_changed(self.artist,text=t.artist if t else station_title(s.artists,name) or "Выбери станцию")
         queue=snap.get("queue") or ([info(m.upcoming)] if m.upcoming else [])
         configure_changed(self.future,text=" — ".join([queue[0]["artist"],queue[0]["title"]]) if queue else "—")
+        if self.section=="MIX":
+            self.refresh_mix()
         if self.section=="Эфир":
             self.paint(t or (tracks[0] if tracks else None))
             seek=m.seek_control.snapshot()

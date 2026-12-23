@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from src.mobile_page import PAGE
-from src.streaming.direct import SeekControl
+from src.streaming.direct import SeekControl, broadcast
 
 
 def key(track):
@@ -55,7 +55,7 @@ class FolderCatalog:
                 uid = hashlib.sha256("/".join(rel.parts[:depth]).encode()).hexdigest()
                 parent["folders"][uid] = name
                 parent = self.folders.setdefault(uid, {"name": name, "folders": {}, "tracks": []})
-            row = dict(info(track), kind="song", filename=rel.name,
+            row = dict(info(track), kind="song", filename=rel.name, display_name=rel.stem,
                        location="/".join(rel.parts[:-1]))
             parent["tracks"].append((track, row))
             self.search.append((f"{rel.as_posix()} {track.title} {track.artist} {track.album} {track.year or ''}".casefold(), row))
@@ -129,8 +129,92 @@ def station_title(groups, name):
     return "Музыка в корне" if name == "Музыка в корне /" else folder.name
 
 
+
+class MixChannel:
+    """A read-only rotation with its own encoder, stop event and timeline."""
+    def __init__(self, tracks, port, mount, bitrate, fade):
+        self.tracks = list({key(t): t for t in tracks}.values())
+        self.port, self.mount, self.bitrate, self.fade = port, mount, bitrate, fade
+        self.stop = threading.Event()
+        self.skip = threading.Event()  # Never exposed to control endpoints.
+        self.lock = threading.Lock()
+        self.thread = None
+        self.listeners = 0
+        self.updated = None
+        self.revision = 0
+        self.error = ""
+        self.state = dict(station="ArtistRadio MIX", current=None, queue=[], position=0, fade=False)
+
+    @property
+    def running(self):
+        return self.thread is not None and self.thread.is_alive()
+
+    def requested_station(self):
+        return None
+
+    def take_track(self):
+        return None
+
+    def begin(self, track, upcoming, tail, head, rate, switched=None):
+        with self.lock:
+            self.rate = rate
+            self.frames = -max(0, tail-head)
+            self.fade_end = min(tail, head)
+            self.revision += 1
+            self.updated = time.monotonic()
+            self.error = ""
+            self.state.update(current=info(track), position=0, fade=bool(self.fade_end))
+
+    def advance(self, frames):
+        with self.lock:
+            self.frames += frames
+            self.updated = time.monotonic()
+            self.state.update(position=max(0,self.frames)/self.rate, fade=self.frames < self.fade_end)
+
+    def snapshot(self):
+        with self.lock:
+            live = (not self.stop.is_set() and self.updated is not None
+                    and time.monotonic()-self.updated < 10)
+            return dict(self.state, live=live, seekable=False, seek_revision=self.revision,
+                        error_message=self.error, listeners=self.listeners,
+                        running=self.running, count=len(self.tracks))
+
+    def start(self, password):
+        if self.running or not self.tracks:
+            return False
+        self.stop.clear()
+
+        def run():
+            # No listener needs to be connected. Retry an unavailable Icecast
+            # independently; never restart or stop the managed station.
+            while not self.stop.is_set():
+                try:
+                    broadcast(self.tracks,self.port,self.mount,password,self.bitrate,self.fade,
+                              lambda _:None,self.stop,self.skip,self)
+                    if not self.stop.is_set():
+                        raise OSError("Поток остановлен")
+                except Exception as exc:
+                    with self.lock:
+                        self.updated = None
+                        self.error = str(exc)[:180]
+                    if self.stop.wait(5):
+                        break
+                finally:
+                    with self.lock:
+                        self.updated = None
+            with self.lock:
+                self.updated = None
+
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
+        return True
+
+    def close(self):
+        self.stop.set()
+
+
 class Mobile:
-    def __init__(self, host, root, artists, artist, port, mount, skip, web_port=8788, *, token=None, database=None, roles=None, seek_control=None):
+    def __init__(self, host, root, artists, artist, port, mount, skip, web_port=8788, *, token=None, database=None, roles=None, seek_control=None, mix_token=None):
         address = ipaddress.IPv4Address(host)
         if not address.is_private or address.is_unspecified or address.is_multicast:
             raise ValueError("Укажи локальный IPv4 компьютера")
@@ -141,6 +225,11 @@ class Mobile:
         self.roles = roles or {"admin": self.token}
         if len(set(self.roles.values())) != len(self.roles) or not all(self.roles.values()):
             raise ValueError("Повторяющиеся ключи доступа")
+        self.mix = None
+        self.mix_token = mix_token or secrets.token_urlsafe(24)
+        if self.mix_token in self.roles.values():
+            raise ValueError("Повторяющийся ключ MIX")
+        self.mix_listen_key = secrets.token_urlsafe(32)
         self.listeners = 0
         self.listen_key = secrets.token_urlsafe(32)
         self.port = int(port)
@@ -196,6 +285,27 @@ class Mobile:
         self.server.player = self
         self.url = f"http://{host}:{self.server.server_port}/#{self.token}"
         threading.Thread(target=self.server.serve_forever, args=(.1,), daemon=True).start()
+
+    def prepare_main(self, artist):
+        with self.lock:
+            self.active = next((uid for uid,name in self.stations.items() if name==artist),None)
+            self.pending = self.switch_error = None
+            self.updated = None
+            self.state.update(station=station_title(self.artists,artist)+" Radio",
+                              current=None,queue=[],position=0,fade=False)
+            self.seek_control.reset()
+
+    def stop_main(self):
+        with self.lock:
+            self.updated = None
+            self.pending = self.switch_error = None
+            for uid in reversed([k for k in (self.inflight,self.immediate) if k]):
+                if uid not in self.requests:
+                    self.requests.appendleft(uid)
+            self.immediate = self.inflight = None
+            self.state.update(current=None,queue=[],position=0,fade=False)
+            self.seek_control.reset()
+            self.persist_queue()
 
     def station_list(self):
         rows = []
@@ -480,6 +590,8 @@ class Mobile:
             self.closed = True
             self.seek_control.reset()
             self.persist_queue()
+        if self.mix:
+            self.mix.close()
         self.server.shutdown()
         self.server.server_close()
 
@@ -536,8 +648,10 @@ class Handler(BaseHTTPRequestHandler):
         if getattr(self,"grant_audio",False):
             host = self.headers.get("Host", "").split(":")[0]
             secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" or not re.fullmatch(r"[0-9.]+|localhost",host) else ""
-            self.send_header("Set-Cookie", "arAudio="+self.server.player.listen_key+
-                             "; Path=/listen; HttpOnly; SameSite=Strict"+secure)
+            mix = self.grant_audio == "mix"
+            cookie = ("arMixAudio="+self.server.player.mix_listen_key+"; Path=/listen/mix"
+                      if mix else "arAudio="+self.server.player.listen_key+"; Path=/listen")
+            self.send_header("Set-Cookie", cookie+"; HttpOnly; SameSite=Strict"+secure)
         self.end_headers()
         self.wfile.write(data)
 
@@ -545,25 +659,35 @@ class Handler(BaseHTTPRequestHandler):
         supplied = self.headers.get("Authorization", "").encode()
         if self.headers.get("X-ArtistRadio"):
             supplied = ("Bearer " + self.headers["X-ArtistRadio"]).encode()
+        if secrets.compare_digest(supplied, ("Bearer "+self.server.player.mix_token).encode()):
+            return "mix"
         for role, token in self.server.player.roles.items():
             if secrets.compare_digest(supplied, ("Bearer " + token).encode()):
                 return role
         return None
 
-    def listen(self):
+    def listen(self, mix=False):
         p = self.server.player
+        cookie_name = "arMixAudio" if mix else "arAudio"
+        listen_key = p.mix_listen_key if mix else p.listen_key
         try:
-            cookie = SimpleCookie(self.headers.get("Cookie", ""))["arAudio"].value
+            cookie = SimpleCookie(self.headers.get("Cookie", ""))[cookie_name].value
         except (CookieError, KeyError):
             return self.send(403)
-        if not secrets.compare_digest(cookie.encode(), p.listen_key.encode()):
+        if not secrets.compare_digest(cookie.encode(), listen_key.encode()):
             return self.send(403)
-        if not re.fullmatch(r"/[A-Za-z0-9_-][A-Za-z0-9._-]*",p.mount):
+        channel = p.mix if mix else p
+        if channel is None or (mix and channel.stop.is_set()):
             return self.send(503)
-        upstream = http.client.HTTPConnection("127.0.0.1",p.port,timeout=10)
+        mount = channel.mount
+        def closed():
+            return p.closed or (mix and channel.stop.is_set())
+        if not re.fullmatch(r"/[A-Za-z0-9_-][A-Za-z0-9._-]*",mount):
+            return self.send(503)
+        upstream = http.client.HTTPConnection("127.0.0.1",channel.port,timeout=10)
         started = False
         try:
-            upstream.request("GET",p.mount)
+            upstream.request("GET",mount)
             response = upstream.getresponse()
             if response.status != 200:
                 return self.send(503)
@@ -572,12 +696,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control","private, no-store")
             self.send_header("Connection","close")
             self.end_headers()
-            with p.lock:
-                p.listeners += 1
+            with channel.lock:
+                channel.listeners += 1
             started = True
-            while not p.closed:
+            while not closed():
                 block = response.read1(8192)
-                if not block or p.closed:
+                if not block or closed():
                     break
                 self.wfile.write(block)
         except (OSError, http.client.HTTPException):
@@ -585,13 +709,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(502)
         finally:
             if started:
-                with p.lock:
-                    p.listeners -= 1
+                with channel.lock:
+                    channel.listeners -= 1
             upstream.close()
 
     def do_POST(self):
         url = urlsplit(self.path)
         role = self.role()
+        if role == "mix" or parse_qs(url.query).get("channel")==["mix"]:
+            return self.send(403)
         if role != "admin" and not (role == "friend" and url.path == "/enqueue"):
             return self.send(403)
         if url.path == "/favorite":
@@ -635,11 +761,30 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/":
             return self.send(200, PAGE.encode(), "text/html; charset=utf-8")
-        if url.path == "/listen":
-            return self.listen()
+        if url.path in ("/listen","/listen/mix"):
+            return self.listen(url.path=="/listen/mix")
         role = self.role()
         if role is None:
             return self.send(403)
+        p = self.server.player
+        query = parse_qs(url.query)
+        mix = query.get("channel")==["mix"]
+        if role == "mix" and not mix:
+            return self.send(403)
+        if mix:
+            if url.path == "/status":
+                result = p.mix.snapshot() if p.mix else dict(station="ArtistRadio MIX",
+                    current=None,queue=[],position=0,fade=False,live=False,seekable=False)
+                for field in ("error_message","listeners","count"):
+                    result.pop(field,None)
+                result.update(role="guest",channel="mix",stream="/listen/mix")
+                self.grant_audio = "mix"
+                return self.send(200,json.dumps(result).encode())
+            if url.path != "/cover":
+                return self.send(403)
+            current = (p.mix.snapshot()["current"] or {}) if p.mix else {}
+            if query.get("id",[""])[0] != current.get("id"):
+                return self.send(403)
         if role == "guest" and url.path not in ("/status","/cover"):
             return self.send(403)
         if role == "friend" and url.path not in ("/status","/cover","/catalog","/album-art","/portrait","/library","/folders"):
@@ -701,7 +846,7 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/cover":
             try:
                 uid = query.get("id", [""])[0]
-                if role == "guest" and uid != (p.state["current"] or {}).get("id"):
+                if role == "guest" and not mix and uid != (p.state["current"] or {}).get("id"):
                     return self.send(403)
                 data = cover(p, uid) or b""
             except OSError:

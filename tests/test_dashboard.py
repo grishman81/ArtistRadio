@@ -202,6 +202,82 @@ class DashboardTests(unittest.TestCase):
             finally:
                 root.destroy()
 
+    @unittest.skipUnless(os.name=="nt" or os.environ.get("DISPLAY"),"requires desktop display")
+    def test_mix_and_main_independent_studio_lifecycle(self):
+        import time
+        import tkinter as tk
+        from src.studio import Studio
+        from src.mobile import Mobile
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,LOCALAPPDATA=tmp):
+            root=tk.Tk()
+            s=Studio(root)
+            try:
+                music=(Path(tmp)/"Music").resolve()
+                music.mkdir()
+                s.root=music
+                s.fields[0].delete(0,"end")
+                s.fields[0].insert(0,str(music))
+                s.fields[4].insert(0,"source-password")
+                t=Track(path=music/"Hits"/"Demo.wav",artist="Demo",duration=120)
+                s.tag_groups={"Demo":[t]}
+                s.regroup_stations("")
+                main_entered=threading.Event()
+                mix_entered=threading.Event()
+                def main_job(*args):
+                    main_entered.set()
+                    args[7].wait(4)
+                def mix_job(*args):
+                    mix_entered.set()
+                    args[7].wait(4)
+                def local_player(*args,**kwargs):
+                    kwargs["web_port"]=0
+                    return Mobile(*args,**kwargs)
+                def wait_for(check):
+                    end=time.monotonic()+3
+                    while not check() and time.monotonic()<end:
+                        root.update()
+                        time.sleep(.025)
+                    self.assertTrue(check())
+                with patch("src.studio.Mobile",side_effect=local_player), \
+                     patch.object(s,"check_library",return_value=""), \
+                     patch("src.mobile.broadcast",side_effect=mix_job), \
+                     patch("src.studio.broadcast",side_effect=main_job):
+                    d=s.dashboard
+                    d.view("MIX")
+                    root.update_idletasks()
+                    d.mix_toggle.invoke()
+                    self.assertTrue(mix_entered.wait(2))
+                    player=s.mobile
+                    self.assertTrue(s.mix_running())
+                    self.assertFalse(s.busy)
+                    self.assertIn("?channel=mix#",s.mix_url())
+                    self.assertNotEqual(s.mix_url().split("#")[1],s.selected_url().split("#")[1])
+                    s.start()
+                    self.assertTrue(main_entered.wait(2))
+                    self.assertIs(s.mobile,player)
+                    self.assertTrue(s.main_active)
+                    s.stop.set()
+                    wait_for(lambda:not s.busy)
+                    self.assertIs(s.mobile,player)
+                    self.assertTrue(s.mix_running())
+                    self.assertFalse(s.mix.stop.is_set())
+                    s.start()
+                    self.assertTrue(s.main_active)
+                    s.toggle_mix()
+                    wait_for(lambda:s.mix is None)
+                    self.assertIs(s.mobile,player)
+                    self.assertTrue(s.main_active)
+                    self.assertFalse(s.stop.is_set())
+                    s.stop.set()
+                    wait_for(lambda:not s.busy and s.mobile is None)
+            finally:
+                s.stop.set()
+                if s.mix:
+                    s.mix.close()
+                if s.mobile:
+                    s.mobile.close()
+                root.destroy()
+
     def test_cover(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

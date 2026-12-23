@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 from src.library.metadata import MetadataReader
 from src.studio_db import StudioDB
 from src.streaming.direct import broadcast
-from src.mobile import Mobile, group_stations, station_title
+from src.mobile import Mobile, MixChannel, group_stations, station_title
 from src.dashboard import Dashboard, Monitor, theme, dark_caption, PANEL
 from src.studio_access import (forget_password, load_password, qr_matrix,
                                save_password, secret_file)
@@ -37,7 +37,9 @@ class Studio:
         self.skip = threading.Event()
         self.artists = {}
         self.tag_groups = {}
-        self.busy = self.closing = False
+        self.busy = self.closing = self.main_active = False
+        self.mix = None
+        self.mix_notice = ""
         self.settings = read_settings()
         self.fields = []
         self.status = tk.StringVar(value="Выбери папку и нажми «Сканировать».")
@@ -246,7 +248,7 @@ class Studio:
             self.saved.set(f"Не удалось сохранить настройки: {exc}")
 
     def rotate_link(self):
-        if self.busy or not messagebox.askyesno(
+        if self.busy or self.mix_running() or not messagebox.askyesno(
                 "Сменить ссылку", f"Заменить ссылку для роли «{self.access.get()}»?",
                 parent=self.window):
             return
@@ -266,6 +268,8 @@ class Studio:
             self.saved.set("Ссылка скопирована • " + self.access.get())
 
     def choose(self):
+        if self.mix_running():
+            return
         path = filedialog.askdirectory()
         if path:
             self.fields[0].delete(0, "end")
@@ -274,10 +278,13 @@ class Studio:
 
     def controls(self, busy, live=False):
         self.busy = busy
+        locked = busy or self.mix_running()
         self.qr_button.state(["!disabled" if live and self.mobile else "disabled"])
-        self.password_menu.state(["disabled" if busy else "!disabled"])
-        for widget in [self.rotate, self.host, self.browse, self.scan, self.station_mode, *self.fields]:
-            widget.state(["disabled" if busy else "!disabled"])
+        self.password_menu.state(["disabled" if locked else "!disabled"])
+        for widget in [self.rotate, self.host, self.browse, self.scan, self.station_mode,
+                       *(f for i,f in enumerate(self.fields) if i!=1)]:
+            widget.state(["disabled" if locked else "!disabled"])
+        self.fields[1].state(["disabled" if busy else "!disabled"])
         self.play.state(["disabled" if busy or not self.artists else "!disabled"])
         self.next.state(["!disabled" if live else "disabled"])
         self.end.state(["!disabled" if busy else "disabled"])
@@ -303,6 +310,9 @@ class Studio:
         threading.Thread(target=worker, daemon=True).start()
 
     def index(self, cached=False):
+        if self.mix_running():
+            self.status.set("Останови MIX перед обновлением медиатеки.")
+            return
         if not cached:
             self.remember()
         self.root = Path(self.fields[0].get()).resolve()
@@ -335,42 +345,119 @@ class Studio:
         self.status.set(f"Станций: {len(names)} • Треков: {sum(map(len,self.artists.values()))}")
 
     def change_station_mode(self, _event=None):
-        if self.busy:
+        if self.busy or self.mix_running():
             return
         if self.tag_groups and Path(self.fields[0].get()).resolve() == self.root:
             self.regroup_stations(self.fields[1].get())
             self.play.state(["!disabled" if self.artists else "disabled"])
         self.remember()
 
-    def start(self):
-        folder, artist, port, mount, password, rate, fade = [f.get() for f in self.fields]
-        if not self.root.is_dir():
-            self.status.set("Папка музыки недоступна. Проверь подключение диска.")
-            return
-        if Path(folder).resolve() != self.root:
-            self.status.set("Папка изменилась. Нажми «Сканировать».")
-            return
+    def mix_running(self):
+        return bool(self.mix and self.mix.running)
+
+    def mix_url(self):
+        if not self.mix_running() or not self.mobile:
+            return ""
+        base = self.selected_url().partition("#")[0]
+        if not base:
+            return ""
+        return base+"?channel=mix#"+self.mobile.mix_token
+
+    def copy_mix_link(self):
+        url = self.mix_url()
+        if url:
+            self.remember_domain()
+            self.window.clipboard_clear()
+            self.window.clipboard_append(url)
+            self.mix_notice = "Ссылка MIX скопирована"
+
+    def check_library(self):
+        if not self.artists or not getattr(self,"root",None) or not self.root.is_dir():
+            return "Папка музыки недоступна. Сначала просканируй медиатеку."
+        if Path(self.fields[0].get()).resolve() != self.root:
+            return "Папка изменилась. Нажми «Сканировать»."
         if not (shutil.which("ffmpeg") or Path("ffmpeg.exe").is_file()):
-            self.status.set("Не найден ffmpeg.exe в PATH или в папке программы.")
+            return "Не найден ffmpeg.exe в PATH или в папке программы."
+        return ""
+
+    def ensure_mobile(self, artist, port, mount):
+        if self.mobile:
+            return self.mobile
+        host = self.host.get().strip()
+        if not host:
+            return None
+        keys = {role: player_token(role=role) for role in self.roles.values()}
+        self.mobile = Mobile(host, self.root, self.artists, artist, port, mount, self.skip,
+                             token=keys["admin"], roles=keys, database=self.database,
+                             seek_control=self.monitor.seek_control, mix_token=player_token(role="mix"))
+        self.update_link()
+        return self.mobile
+
+    def toggle_mix(self):
+        if self.mix_running():
+            self.mix.close()
+            self.mix_notice = "Остановка MIX…"
+            return
+        if self.closing or (self.busy and not self.main_active):
+            self.mix_notice = "Дождись завершения сканирования."
+            return
+        error = self.check_library()
+        if error:
+            self.mix_notice = error
+            return
+        _,artist,port,mount,password,rate,fade = [f.get() for f in self.fields]
+        if not artist:
+            artist = next(iter(self.artists))
+        mix_mount = "/artist-radio-mix.mp3" if mount != "/artist-radio-mix.mp3" else "/artist-radio-mix-2.mp3"
+        try:
+            port,rate,fade = int(port),int(rate),float(fade)
+            if not password or not 1<=port<=65535 or rate not in (128,192,256,320) or not 0<=fade<=12:
+                raise ValueError("Проверь пароль, порт, битрейт и Crossfade")
+            player = self.ensure_mobile(artist,port,mount)
+            if not player:
+                raise ValueError("Укажи IP для веб-плеера")
+            # Deduplicated index of all musical files, not the current station.
+            mix = MixChannel(player.tracks.values(),port,mix_mount,rate,fade)
+            self.mix = player.mix = mix
+            if not mix.start(password):
+                raise ValueError("В медиатеке нет треков")
+            self.mix_notice = "MIX подключается к Icecast…"
+            self.controls(self.busy,self.main_active)
+            self.remember()
+        except (OSError,ValueError) as exc:
+            self.mix_notice = f"Не удалось запустить MIX: {exc}"
+
+    def start(self):
+        if self.busy or self.closing:
+            return
+        folder, artist, port, mount, password, rate, fade = [f.get() for f in self.fields]
+        error = self.check_library()
+        if error or artist not in self.artists:
+            self.status.set(error or "Выбери станцию")
             return
         self.remember()
-        host = self.host.get().strip()
         self.link.set("")
-        if host:
-            try:
-                keys = {role: player_token(role=role) for role in self.roles.values()}
-                self.mobile = Mobile(host, self.root, self.artists, artist, port, mount, self.skip,
-                                     token=keys["admin"], roles=keys, database=self.database,
-                                     seek_control=self.monitor.seek_control)
+        try:
+            player = self.ensure_mobile(artist,port,mount)
+            if player:
+                player.prepare_main(artist)
                 self.update_link()
-            except (OSError, ValueError) as exc:
-                self.mobile = None
-                self.link.set(f"Веб-плеер недоступен: {exc}")
+        except (OSError, ValueError) as exc:
+            self.link.set(f"Веб-плеер недоступен: {exc}")
         self.url.set(f"http://127.0.0.1:{port}{mount}")
         self.status.set("Подключение к Icecast…")
+        self.main_active = True
         self.launch(lambda: broadcast(self.artists[artist], int(port), mount, password,
                                       int(rate), float(fade), self.events.put,
                                       self.stop, self.skip, self.mobile, self.monitor), True)
+
+    def close_idle_mobile(self):
+        if self.mobile and not self.main_active and not self.mix_running():
+            self.close_qr()
+            self.mobile.close()
+            self.mobile = None
+            self.count.set("Слушают: 0")
+            self.link.set("")
 
     def poll(self):
         if self.mobile:
@@ -380,7 +467,7 @@ class Studio:
             count_text=f"Слушают: {count}"
             if self.count.get()!=count_text:
                 self.count.set(count_text)
-            if artist and self.fields[1].get() != artist:
+            if self.main_active and artist and self.fields[1].get() != artist:
                 self.fields[1].set(artist)
                 self.remember()
         while not self.events.empty():
@@ -391,17 +478,23 @@ class Studio:
                 self.regroup_stations(self.settings.get("artist",""))
             elif item is None:
                 self.monitor.reset()
-                self.close_qr()
-                if self.mobile:
-                    self.mobile.close()
-                    self.count.set("Слушают: 0")
-                    self.mobile = None
-                self.link.set("")
+                if self.main_active and self.mobile:
+                    self.mobile.stop_main()
+                self.main_active = False
+                self.close_idle_mobile()
                 self.controls(False)
                 self.url.set("")
             else:
                 self.status.set(item)
-        if self.closing and not self.busy:
+        if self.mix is not None and not self.mix_running():
+            if self.mobile and self.mobile.mix is self.mix:
+                self.mobile.mix = None
+            self.mix = None
+            self.mix_notice = "MIX остановлен"
+            self.close_idle_mobile()
+            self.controls(self.busy,self.main_active)
+        if self.closing and not self.busy and not self.mix_running():
+            self.close_idle_mobile()
             self.window.destroy()
         else:
             self.window.after(100, self.poll)
@@ -410,6 +503,8 @@ class Studio:
         self.remember()
         self.closing = True
         self.stop.set()
+        if self.mix:
+            self.mix.close()
 
 
 def main():

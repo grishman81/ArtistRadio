@@ -131,3 +131,31 @@ class CrossfadeControls(unittest.TestCase):
         self.assertEqual(c.request(token,1),409)
         c.reset()
         self.assertFalse(c.snapshot()["seekable"])
+
+    def test_mix_audio_keeps_its_own_rotation_when_main_seeks_and_stops(self):
+        from src.mobile import MixChannel
+        mix=MixChannel([self.a,self.b],8000,"/radio-mix",320,5)
+        main=Mobile("127.0.0.1",self.root,{"Demo":[self.a,self.b]},"Demo",
+                    8000,"/radio",self.skip,web_port=0)
+        self.addCleanup(main.close)
+        main_stop=Event()
+        with closing(program([self.a,self.b],5,lambda _:None,main_stop,self.skip,main)) as a, \
+             closing(program(mix.tracks,5,lambda _:None,mix.stop,mix.skip,mix)) as b:
+            main.advance(len(next(a)))
+            mix.advance(len(next(b)))
+            first=mix.snapshot()
+            token=main.snapshot()["seek_id"]
+            self.assertEqual(main.request_seek(token,8),202)
+            main.advance(len(next(a)))
+            self.assertAlmostEqual(main.snapshot()["position"],8.1)
+            mix.advance(len(next(b)))
+            self.assertAlmostEqual(mix.snapshot()["position"],first["position"]+.1)
+            main_stop.set()
+            with self.assertRaises(StopIteration):
+                next(a)
+            for _ in range(129):
+                mix.advance(len(next(b)))
+            self.assertEqual(mix.snapshot()["current"]["title"],"B")
+            self.assertTrue(mix.snapshot()["fade"] is False)
+            self.assertFalse(mix.snapshot()["seekable"])
+            self.assertTrue(mix.snapshot()["live"])

@@ -48,7 +48,7 @@ def save_settings(values, host, previous_artist="", *, station_mode=None):
 
 
 def player_token(rotate=False, role=None):
-    if role not in (None, "admin", "friend", "guest"):
+    if role not in (None, "admin", "friend", "guest", "mix"):
         raise ValueError("Invalid role")
     path = profile() / (f"{role}.key" if role else "player.key")
     if not rotate:

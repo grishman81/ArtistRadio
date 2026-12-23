@@ -159,6 +159,7 @@ class CatalogTests(unittest.TestCase):
         folders=self.get("/folders")
         self.assertEqual(folders["total"],16)
         self.assertEqual(folders["rows"][0]["filename"],"1.wav")
+        self.assertEqual(folders["rows"][0]["display_name"],"1")
         self.assertEqual(folders["rows"][1]["filename"],"2.wav")
         self.assertEqual(self.call("/folders?folder=unknown")[0],404)
         self.assertEqual(self.call("/folders?page=abc")[0],400)

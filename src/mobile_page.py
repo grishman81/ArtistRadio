@@ -16,7 +16,7 @@ button{cursor:pointer;color:inherit;background:none;border:0;min-height:44px;min
 button:active{opacity:.62}button:disabled{opacity:.35}
 svg{width:25px;height:25px;flex-shrink:0;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 h1,h2,p{margin:0}h1{text-align:center;font-size:clamp(20px,5.6vw,26px)}
-#live{display:block;font-size:11px;letter-spacing:2px;margin-top:7px}
+#live{display:block;font-size:11px;letter-spacing:2px;margin-top:7px;padding-left:14px}
 #live:before{content:'';display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:#a99ba5;vertical-align:1px}
 #live.onair:before{background:var(--accent);animation:onair-pulse 1.65s ease-out infinite}
 @keyframes onair-pulse{0%{box-shadow:0 0 0 0 #ff7768a0}80%,100%{box-shadow:0 0 0 7px #ff776800}}
@@ -35,7 +35,7 @@ p{margin-top:4px;color:#eddee7}
 #bar:focus-within{outline:2px solid #fff9;outline-offset:7px}
 #seek{position:absolute;inset:auto 0;top:50%;transform:translateY(-50%);height:32px;width:100%;margin:0;padding:0;opacity:0;cursor:pointer;touch-action:none}
 #seek:disabled{pointer-events:none}
-body:not([data-role="admin"]) #seek{display:none}
+body:not([data-role="admin"]) #seek,body[data-channel="mix"] #seek{display:none}
 small{font-size:13px;color:#dbced7}
 #play{background:white;color:#100b12;border-radius:50%;width:66px;height:66px}
 #play svg,#next svg{width:31px;height:31px}
@@ -125,7 +125,7 @@ input{width:100%;padding:12px;border:0;border-radius:10px;font:inherit;margin:10
 .handle{touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .qrow.moving{background:#ff77682b}
 .qrow.drop{outline:2px solid var(--accent);border-radius:8px}
-.onair,.onair b{color:#69e8ad}
+.songRow.onair,.songRow.onair b{color:#69e8ad}
 .onair .details:before{content:'● В ЭФИРЕ';font-size:11px;letter-spacing:1px}
 .folderRow{width:100%;display:flex;align-items:center;gap:12px;padding:14px 3px;text-align:left;border-bottom:1px solid #fff2}
 .folderRow b{flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere}
@@ -136,6 +136,7 @@ input{width:100%;padding:12px;border:0;border-radius:10px;font:inherit;margin:10
 .albumAdd{width:100%;border-radius:12px;background:#ff776817;margin:4px 0 12px}
 body:not([data-role="admin"]) :is(#heart,#next,#queue,#up,#past,#stations,.albumAdd,.songActions button.playNow),
 body:not([data-role]) :is(#library,#search,#more),body[data-role="guest"] :is(#library,#search){display:none}
+body[data-channel="mix"] :is(#heart,#next,#queue,#up,#past,#stations,#library,#search){display:none}
 body:not([data-role="admin"]) main>section{justify-content:center;gap:25px}
 body:not([data-role="admin"]) #output{position:absolute;transform:translateX(-85px)}
 </style>
@@ -175,11 +176,14 @@ if(location.protocol!=='https:'&&!localAddress){
  $('live').textContent='ОТКРОЙ ССЫЛКУ HTTPS'
  throw Error('HTTPS required')
 }
-const token=location.hash.slice(1)||sessionStorage.arKey||localStorage.arSavedKey
-if(token){sessionStorage.arKey=token;history.replaceState(null,'','/')}
+const channel=new URLSearchParams(location.search).get('channel')==='mix'?'mix':'main'
+const sessionKey=channel==='mix'?'arMixKey':'arKey', savedKey=channel==='mix'?'arMixSavedKey':'arSavedKey'
+const token=location.hash.slice(1)||sessionStorage[sessionKey]||localStorage[savedKey]
+document.body.dataset.channel=channel
+if(token){sessionStorage[sessionKey]=token;history.replaceState(null,'',channel==='mix'?'/?channel=mix':'/')}
 let data={},favorites={},favVersion='',favBusy=false,timer,stream,activePoll=null,anchor=null
 let seekDraft=null,seekGesture=null,seekSending=false
-function seekEnabled(d){return d.role==='admin'&&d.live&&!d.pending&&!d.fade&&!d.error&&d.seekable&&!!d.seek_id&&Number.isFinite(d.current?.duration)&&d.current.duration>0}
+function seekEnabled(d){return channel==='main'&&d.role==='admin'&&d.live&&!d.pending&&!d.fade&&!d.error&&d.seekable&&!!d.seek_id&&Number.isFinite(d.current?.duration)&&d.current.duration>0}
 function updateSeek(d){
  const enabled=!!seekEnabled(d)&&!seekSending
  if(seekDraft&&(!enabled||seekDraft.id!==d.seek_id))seekDraft=null
@@ -196,10 +200,11 @@ function offline(){
 }
 function note(t){$('msg').textContent=t;clearTimeout(timer);timer=setTimeout(()=>$('msg').textContent='',4500)}
 async function api(url,method='GET',signal){
- const r=await fetch(url,{method,signal,cache:'no-store',redirect:'error',headers:{'X-ArtistRadio':token||''}})
+ const target=channel==='mix'?url+(url.includes('?')?'&':'?')+'channel=mix':url
+ const r=await fetch(target,{method,signal,cache:'no-store',redirect:'error',headers:{'X-ArtistRadio':token||''}})
  if(r.status===403&&url==='/status'){
-  if(localStorage.arSavedKey===token)localStorage.removeItem('arSavedKey')
-  if(sessionStorage.arKey===token)sessionStorage.removeItem('arKey')
+  if(localStorage[savedKey]===token)localStorage.removeItem(savedKey)
+  if(sessionStorage[sessionKey]===token)sessionStorage.removeItem(sessionKey)
  }
  if(r.status===412)throw Error('Очередь изменилась. Повтори действие.')
  if(r.status===429)throw Error('Недостаточно места. Максимум 100 заявок.')
@@ -228,6 +233,7 @@ function syncPosition(){
  if(!ms || !ms.setPositionState)return
  try{
   if(holdCard || audio.paused)return
+  if(channel==='mix'){ms.setPositionState();return}
   if(!anchor?.live || !Number.isFinite(anchor.duration) || anchor.duration<=0){
    ms.setPositionState()
    return
@@ -275,10 +281,10 @@ function render(d){
  if(d.save_error&&!data.save_error)note('Не удалось сохранить очередь на диск')
  const t=d.current||{},u=d.queue[0]||{},p=Math.max(0,d.position||0),n=t.duration||0
  document.body.dataset.role=d.role
- stream='/listen'
+ stream=channel==='mix'?'/listen/mix':'/listen'
  $('more').ariaLabel=d.role==='admin'?'Избранное':'Доступ'
  $('station').textContent=d.station||'ArtistRadio'
- $('live').textContent=d.live?'В ЭФИРЕ':(d.current?'НЕТ ОБНОВЛЕНИЙ':'ПОДКЛЮЧЕНИЕ')
+ $('live').textContent=d.live?'В ЭФИРЕ':(channel==='mix'&&!d.running?'ЭФИР ОСТАНОВЛЕН':d.current?'НЕТ ОБНОВЛЕНИЙ':'ПОДКЛЮЧЕНИЕ')
  $('live').classList.toggle('onair',!!d.live&&!d.pending)
  $('song').textContent=t.title||'Прямой эфир'
  $('artist').textContent=t.artist||''
@@ -293,7 +299,7 @@ function render(d){
  drawClock()
  $('fade').textContent=d.fade?'Crossfade':''
  $('upTitle').textContent=u.title||'Очередь пуста'
- $('play').disabled=false;$('next').disabled=!d.live||d.fade||!!d.pending
+ $('play').disabled=channel==='mix'&&!d.live&&audio.paused;$('next').disabled=channel==='mix'||!d.live||d.fade||!!d.pending
  if(d.pending)$('live').textContent='СМЕНА СТАНЦИИ'
  if((d.failed_requests||0)>(data.failed_requests??d.failed_requests))note('Не удалось прочитать заказанную песню.')
  if(panel.open&&$('heading').textContent==='Очередь'&&!dragging&&queueStamp!==stamp(d))drawQueue(d)
@@ -497,7 +503,7 @@ $('past').onclick=async()=>{
 $('more').onclick=()=>{
  const admin=data.role==='admin'
  show(admin?'Избранное':'Доступ')
- $('list').append(make('p','',admin?'Администратор':data.role==='friend'?'Друг · можно заказывать песни':'Гость · прослушивание'))
+ $('list').append(make('p','',channel==='mix'?'MIX · только прослушивание':admin?'Администратор':data.role==='friend'?'Друг · можно заказывать песни':'Гость · прослушивание'))
  if(admin){
  const rows=make('div','');rows.id='favoriteRows';$('list').append(rows)
  items(Object.values(favorites),rows);refreshFavorites()
@@ -523,11 +529,11 @@ $('more').onclick=()=>{
  }
  if(!data.live||!token)return
  const save=document.createElement('button')
- const refresh=()=>save.textContent=localStorage.arSavedKey===token?'Забыть доступ на этом устройстве':'Запомнить доступ на этом устройстве'
+ const refresh=()=>save.textContent=localStorage[savedKey]===token?'Забыть доступ на этом устройстве':'Запомнить доступ на этом устройстве'
  save.className='active'
  save.onclick=()=>{
-  if(localStorage.arSavedKey===token)localStorage.removeItem('arSavedKey')
-  else localStorage.arSavedKey=token
+  if(localStorage[savedKey]===token)localStorage.removeItem(savedKey)
+  else localStorage[savedKey]=token
   refresh()
  }
  refresh();$('list').prepend(save)
@@ -660,7 +666,7 @@ function openCatalog(focusSearch){
   line.dataset.song=t.id
   const pic=picture(t,'thumb')
   const label=[t.artist,t.album,t.year,t.disc>1?'Диск '+t.disc:''].filter(Boolean).join(' · ')
-  details.append(make('b','',t.filename),make('small','',label))
+  details.append(make('b','',t.display_name||t.title),make('small','',label))
   if(search.value.trim()&&t.location)details.append(make('small','',t.location))
   const play=make('button','playNow','В эфир сейчас'),add=make('button','enqueue','＋ В очередь')
   play.onclick=async()=>{
