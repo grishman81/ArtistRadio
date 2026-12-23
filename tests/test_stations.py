@@ -46,11 +46,15 @@ class StationsTest(unittest.TestCase):
     def test_station_api(self):
         self.assertEqual(self.call("/stations", False)[0], 403)
         directory = json.loads(self.call("/stations")[1])
-        self.assertEqual({s["name"] for s in directory}, set(self.groups))
+        self.assertEqual(directory[0]["id"], "mix")
+        self.assertEqual(directory[0]["channel"], "mix")
+        self.assertEqual(directory[0]["count"], len(self.player.tracks))
+        self.assertEqual({s["name"] for s in directory[1:]}, set(self.groups))
         self.assertNotIn("path", directory[0])
         target = "/station?id="+self.ids["Б"]
         self.assertEqual(self.call(target, False)[0], 403)
         self.assertEqual(self.call("/station?id=unknown")[0], 404)
+        self.assertEqual(self.call("/station?id=mix")[0], 404)
         self.assertEqual(self.call(target)[0], 409)
         t = self.groups["A"][0]
         self.player.begin(t, t, 0, 100, 44100)

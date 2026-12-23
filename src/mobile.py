@@ -317,6 +317,21 @@ class Mobile:
             rows.append(row)
         return rows
 
+    def station_directory(self):
+        # A virtual station for local playback only. Never include it in
+        # self.stations, the catalog, or the managed station command targets.
+        return [dict(id="mix", name="ArtistRadio MIX", category="Прямой эфир",
+                     count=len(self.tracks), channel="mix")] + self.station_list()
+
+    def station_status(self):
+        with self.lock:
+            result = dict(main_active=self.active, main_live=self.live(),
+                          main_pending=self.pending, main_fade=self.state["fade"])
+        mix = self.mix
+        state = mix.snapshot() if mix else {}
+        return dict(result, mix_live=bool(state.get("live")),
+                    mix_running=bool(state.get("running")))
+
     def catalog(self, query):
         def arg(k):
             return query.get(k, [""])[0]
@@ -648,10 +663,11 @@ class Handler(BaseHTTPRequestHandler):
         if getattr(self,"grant_audio",False):
             host = self.headers.get("Host", "").split(":")[0]
             secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" or not re.fullmatch(r"[0-9.]+|localhost",host) else ""
-            mix = self.grant_audio == "mix"
-            cookie = ("arMixAudio="+self.server.player.mix_listen_key+"; Path=/listen/mix"
-                      if mix else "arAudio="+self.server.player.listen_key+"; Path=/listen")
-            self.send_header("Set-Cookie", cookie+"; HttpOnly; SameSite=Strict"+secure)
+            channels = ("main", "mix") if self.grant_audio == "both" else (self.grant_audio,)
+            for channel in channels:
+                cookie = ("arMixAudio="+self.server.player.mix_listen_key+"; Path=/listen/mix"
+                          if channel == "mix" else "arAudio="+self.server.player.listen_key+"; Path=/listen")
+                self.send_header("Set-Cookie", cookie+"; HttpOnly; SameSite=Strict"+secure)
         self.end_headers()
         self.wfile.write(data)
 
@@ -778,13 +794,20 @@ class Handler(BaseHTTPRequestHandler):
                 for field in ("error_message","listeners","count"):
                     result.pop(field,None)
                 result.update(role="guest",channel="mix",stream="/listen/mix")
-                self.grant_audio = "mix"
+                if role == "admin":
+                    result.update(p.station_status(), station_picker=True)
+                self.grant_audio = "both" if role == "admin" else "mix"
                 return self.send(200,json.dumps(result).encode())
-            if url.path != "/cover":
+            if role == "admin" and url.path == "/stations":
+                return self.send(200,json.dumps(p.station_directory()).encode())
+            if role == "admin" and url.path == "/portrait":
+                pass  # Only the ordinary station thumbnails, not the library.
+            elif url.path != "/cover":
                 return self.send(403)
-            current = (p.mix.snapshot()["current"] or {}) if p.mix else {}
-            if query.get("id",[""])[0] != current.get("id"):
-                return self.send(403)
+            else:
+                current = (p.mix.snapshot()["current"] or {}) if p.mix else {}
+                if query.get("id",[""])[0] != current.get("id"):
+                    return self.send(403)
         if role == "guest" and url.path not in ("/status","/cover"):
             return self.send(403)
         if role == "friend" and url.path not in ("/status","/cover","/catalog","/album-art","/portrait","/library","/folders"):
@@ -793,9 +816,11 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(url.query)
         if url.path == "/status":
             result = p.snapshot()
-            self.grant_audio = True
+            self.grant_audio = "both" if role == "admin" else True
             result["role"] = role
             result["stream"] = "/listen"
+            if role == "admin":
+                result.update(p.station_status(), station_picker=True)
             if role != "admin":
                 for field in ("version","favorites_version","pending","switch_error","save_error","failed_requests","seek_id"):
                     result.pop(field, None)
@@ -821,7 +846,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self.send(400)
         elif url.path == "/stations":
-            result = p.station_list()
+            result = p.station_directory()
         elif url.path in ("/portrait", "/album-art"):
             station = query.get("id", [""])[0]
             album = url.path == "/album-art"

@@ -97,6 +97,12 @@ input{width:100%;padding:12px;border:0;border-radius:10px;font:inherit;margin:10
 .badge{position:absolute;top:9px;left:8px;z-index:1;font-size:10px;font-weight:bold;letter-spacing:1px;
  padding:6px 9px;border-radius:14px;background:#261121eb;color:#ffb6ab}
 .badge:empty{display:none}
+.mixPortrait{color:#fff3e9;background:radial-gradient(circle at 50% 47%,#fc9e7654 0%,transparent 42%),radial-gradient(ellipse at 12% 8%,#a44865 0%,transparent 70%),linear-gradient(145deg,#50243f,#241625 85%)}
+.mixPortrait svg{width:53%;height:53%;stroke-width:1.55;filter:drop-shadow(0 0 15px #ff886d99)}
+.mixPortrait:after{content:'';position:absolute;inset:12%;border:1px solid #ffc8a92a;border-radius:50%;pointer-events:none}
+.mixCard .badge.mixLive:before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:#ff7768;margin-right:6px;vertical-align:1px;animation:onair-pulse 1.65s ease-out infinite}
+@media(prefers-reduced-motion:reduce){.mixCard .badge.mixLive:before{animation:none}}
+.mixCard small{white-space:normal;line-height:1.35}
 .pager{display:flex;align-items:center;justify-content:space-between;margin-top:18px;border-top:1px solid #fff2;padding-top:10px}
 .pager button{color:var(--accent);padding:0 6px}
 @media(max-width:500px){#panel.directory{padding-inline:15px}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -137,6 +143,7 @@ input{width:100%;padding:12px;border:0;border-radius:10px;font:inherit;margin:10
 body:not([data-role="admin"]) :is(#heart,#next,#queue,#up,#past,#stations,.albumAdd,.songActions button.playNow),
 body:not([data-role]) :is(#library,#search,#more),body[data-role="guest"] :is(#library,#search){display:none}
 body[data-channel="mix"] :is(#heart,#next,#queue,#up,#past,#stations,#library,#search){display:none}
+body[data-station-picker="true"] #stations{display:flex}
 body:not([data-role="admin"]) main>section{justify-content:center;gap:25px}
 body:not([data-role="admin"]) #output{position:absolute;transform:translateX(-85px)}
 </style>
@@ -176,11 +183,16 @@ if(location.protocol!=='https:'&&!localAddress){
  $('live').textContent='ОТКРОЙ ССЫЛКУ HTTPS'
  throw Error('HTTPS required')
 }
-const channel=new URLSearchParams(location.search).get('channel')==='mix'?'mix':'main'
-const sessionKey=channel==='mix'?'arMixKey':'arKey', savedKey=channel==='mix'?'arMixSavedKey':'arSavedKey'
+const query=new URLSearchParams(location.search)
+let channel=query.get('channel')==='mix'?'mix':'main'
+// An administrator uses the original credential when tuning MIX from Stations.
+// The standalone MIX invitation remains separately scoped and read-only.
+const authScope=channel==='mix'&&query.get('from')!=='main'?'mix':'main'
+const sessionKey=authScope==='mix'?'arMixKey':'arKey', savedKey=authScope==='mix'?'arMixSavedKey':'arSavedKey'
 const token=location.hash.slice(1)||sessionStorage[sessionKey]||localStorage[savedKey]
+function channelPath(){return channel==='mix'?'/?channel=mix'+(authScope==='main'?'&from=main':''):'/'}
 document.body.dataset.channel=channel
-if(token){sessionStorage[sessionKey]=token;history.replaceState(null,'',channel==='mix'?'/?channel=mix':'/')}
+if(token){sessionStorage[sessionKey]=token;history.replaceState(null,'',channelPath())}
 let data={},favorites={},favVersion='',favBusy=false,timer,stream,activePoll=null,anchor=null
 let seekDraft=null,seekGesture=null,seekSending=false
 function seekEnabled(d){return channel==='main'&&d.role==='admin'&&d.live&&!d.pending&&!d.fade&&!d.error&&d.seekable&&!!d.seek_id&&Number.isFinite(d.current?.duration)&&d.current.duration>0}
@@ -199,8 +211,8 @@ function offline(){
  seekDraft=null
 }
 function note(t){$('msg').textContent=t;clearTimeout(timer);timer=setTimeout(()=>$('msg').textContent='',4500)}
-async function api(url,method='GET',signal){
- const target=channel==='mix'?url+(url.includes('?')?'&':'?')+'channel=mix':url
+async function api(url,method='GET',signal,requestChannel=channel){
+ const target=requestChannel==='mix'?url+(url.includes('?')?'&':'?')+'channel=mix':url
  const r=await fetch(target,{method,signal,cache:'no-store',redirect:'error',headers:{'X-ArtistRadio':token||''}})
  if(r.status===403&&url==='/status'){
   if(localStorage[savedKey]===token)localStorage.removeItem(savedKey)
@@ -281,6 +293,7 @@ function render(d){
  if(d.save_error&&!data.save_error)note('Не удалось сохранить очередь на диск')
  const t=d.current||{},u=d.queue[0]||{},p=Math.max(0,d.position||0),n=t.duration||0
  document.body.dataset.role=d.role
+ document.body.dataset.stationPicker=String(!!d.station_picker)
  stream=channel==='mix'?'/listen/mix':'/listen'
  $('more').ariaLabel=d.role==='admin'?'Избранное':'Доступ'
  $('station').textContent=d.station||'ArtistRadio'
@@ -305,7 +318,7 @@ function render(d){
  if(panel.open&&$('heading').textContent==='Очередь'&&!dragging&&queueStamp!==stamp(d))drawQueue(d)
  if(panel.open&&$('heading').textContent==='Медиатека')syncSongs(d)
  if(d.switch_error&&d.switch_error!==data.switch_error)note('Не удалось прочитать треки. Продолжаем прежнюю станцию.')
- if(d.active!==data.active||d.pending!==data.pending)markStations(d)
+ if(panel.open&&$('heading').textContent==='Станции')markStations(d)
  art($('art'),t.id);art(document.querySelector('.thumb'),u.id)
  if(t.id!==data.current?.id)nowPlaying(t)
  syncPosition()
@@ -380,6 +393,30 @@ function playLive(){
 function pauseLocal(){
  audio.pause()
  playback(false)
+}
+function tune(target){
+ if(channel===target)return
+ const wasPlaying=!audio.paused&&!audio.ended&&!audio.error
+ const directory=data
+ if(activePoll)activePoll.abort()
+ activePoll=null
+ channel=target
+ document.body.dataset.channel=channel
+ history.replaceState(null,'',channelPath())
+ audio.pause()
+ audio.removeAttribute('src');audio.load()
+ anchor=null;seekDraft=null;seekGesture=null
+ const live=target==='mix'?directory.mix_live:directory.main_live
+ render({...directory,role:target==='mix'?'guest':'admin',
+         station:target==='mix'?'ArtistRadio MIX':'ArtistRadio',
+         current:null,queue:[],position:0,fade:false,live,pending:null,
+         active:directory.main_active,seekable:false,seek_id:null,
+         running:directory.mix_running,favorites_version:null})
+ panel.close()
+ // The admin status response already authorizes both audio URLs. Keep a
+ // live player playing on the newly selected stream, without a server command.
+ if(wasPlaying&&live)playLive()
+ reconnect()
 }
 audio.onplaying=()=>{if(!audio.paused)playback(true)}
 audio.onpause=()=>{if(audio.paused&&!holdCard)playback(false)}
@@ -550,19 +587,36 @@ function markStations(state){
  for(const card of document.querySelectorAll('.card')){
   if(!card.dataset.id)continue
   const id=card.dataset.id
-  card.setAttribute('aria-current',String(id===state.active))
-  card.querySelector('.badge').textContent=id===state.pending?'ПЕРЕХОД':id===state.active?'● В ЭФИРЕ':''
+  const badge=card.querySelector('.badge')
+  if(id==='mix'){
+   card.setAttribute('aria-current',String(channel==='mix'))
+   badge.classList.toggle('mixLive',!!state.mix_live)
+   badge.textContent=state.mix_live?'В ЭФИРЕ':state.mix_running?'ПОДКЛЮЧЕНИЕ':'НЕ В ЭФИРЕ'
+  }else{
+   const active=state.main_active??state.active,pending=state.main_pending??state.pending
+   card.setAttribute('aria-current',String(channel==='main'&&id===active))
+   badge.textContent=id===pending?'ПЕРЕХОД':id===active&&(state.main_live??state.live)?'● В ЭФИРЕ':''
+  }
  }
 }
 async function selectStation(station,feedback){
- if(station.id===data.active){panel.close();return}
- if(!data.live||data.pending||data.fade){
-  feedback.textContent=data.fade?'Идёт переход. Попробуй через пару секунд.':'Эфир занят или недоступен.'
+ if(station.channel==='mix'){
+  if(channel==='mix'){panel.close();return}
+  if(!data.mix_live){feedback.textContent=data.mix_running?'MIX подключается. Подожди немного.':'Сначала запусти MIX в ArtistRadio Studio.';return}
+  tune('mix');return
+ }
+ if(station.id===(data.main_active??data.active)){
+  if(channel==='mix')tune('main');else panel.close()
+  return
+ }
+ if(!(data.main_live??data.live)||(data.main_pending??data.pending)||(data.main_fade??data.fade)){
+  feedback.textContent=(data.main_fade??data.fade)?'Идёт переход. Попробуй через пару секунд.':'Основной эфир занят или недоступен.'
   return
  }
  if(!confirm('Включить «'+station.name+' Radio» для всех слушателей?'))return
  try{
-  const result=await api('/station?id='+encodeURIComponent(station.id),'POST')
+  const result=await api('/station?id='+encodeURIComponent(station.id),'POST',undefined,'main')
+  if(channel==='mix')tune('main')
   if(feedback.isConnected)panel.close()
   if(result.status===202)note('Включаем '+station.name+' Radio')
   poll()
@@ -612,8 +666,10 @@ $('stations').onclick=async()=>{
   const run=pageRun
   const term=search.value.trim().toLowerCase()
   const results=rows.filter(s=>(!filter.value||s.category===filter.value)&&[s.name,s.category].filter(Boolean).join(' ').toLowerCase().includes(term))
-  const active=results.findIndex(s=>s.id===data.active)
+  const active=results.findIndex(s=>s.id===(data.main_active??data.active))
   if(active>0)results.unshift(results.splice(active,1)[0])
+  const mix=results.findIndex(s=>s.channel==='mix')
+  if(mix>0)results.unshift(results.splice(mix,1)[0])
   const jobs=[]
   cards.replaceChildren();pager.replaceChildren()
   feedback.textContent=results.length?'Станций: '+results.length:'Ничего не найдено'
@@ -622,11 +678,14 @@ $('stations').onclick=async()=>{
    const initials=s.name.trim().split(/\s+/).slice(0,2).map(x=>Array.from(x)[0]).join('').toUpperCase()
    const pic=make('span','portrait',initials)
    pic.setAttribute('aria-hidden','true')
-   pic.style.setProperty('--h',String(parseInt(s.id.slice(0,4),16)%360))
+   if(s.channel==='mix'){
+    card.classList.add('mixCard');pic.classList.add('mixPortrait')
+    pic.innerHTML=icon('air')
+   }else pic.style.setProperty('--h',String(parseInt(s.id.slice(0,4),16)%360))
    card.dataset.id=s.id;card.title=[s.category,s.name].filter(Boolean).join(' / ')
-   card.append(pic,badge,make('b','',s.name),make('small','',[s.category,numberOfTracks(s.count)].filter(Boolean).join(' · ')))
+   card.append(pic,badge,make('b','',s.name),make('small','',s.channel==='mix'?'Вся медиатека · случайный порядок':[s.category,numberOfTracks(s.count)].filter(Boolean).join(' · ')))
    card.onclick=()=>selectStation(s,feedback)
-   cards.append(card);jobs.push({pic,id:s.id})
+   cards.append(card);if(s.channel!=='mix')jobs.push({pic,id:s.id})
   }
   markStations(data)
   fillPictures(jobs,run)
