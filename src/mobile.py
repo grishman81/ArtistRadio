@@ -8,7 +8,6 @@ from functools import lru_cache
 import ipaddress
 import json
 import secrets
-import socket
 import sqlite3
 import threading
 import time
@@ -18,7 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from src.mobile_page import PAGE
 from src.mobile_pwa import MANIFEST, SESSION_AGE, SESSION_COOKIES, icon_png, issue_session, session_valid
-from src.streaming.direct import SeekControl, SpectrumMeter, broadcast
+from src.streaming.direct import SeekControl, broadcast
 from src.streaming.quality import QUALITIES, QualityStreams, QualityUnavailable
 
 
@@ -151,7 +150,6 @@ class MixChannel:
         self.port, self.mount, self.bitrate, self.fade = port, mount, bitrate, fade
         self.stop = threading.Event()
         self.quality_streams = QualityStreams()
-        self.spectrum = SpectrumMeter()
         self.skip = threading.Event()  # Never exposed to control endpoints.
         self.lock = threading.Lock()
         self.thread = None
@@ -239,7 +237,6 @@ class Mobile:
             raise ValueError("Укажи локальный IPv4 компьютера")
         self.root, self.skip = root, skip
         self.quality_streams = QualityStreams()
-        self.spectrum = SpectrumMeter()
         self.seek_control=seek_control or SeekControl()
         self.lock = threading.Lock()
         self.token = token or secrets.token_urlsafe(18)
@@ -322,7 +319,6 @@ class Mobile:
 
     def stop_main(self):
         self.quality_streams.end()
-        self.spectrum.reset()
         with self.lock:
             self.updated = None
             self.pending = self.switch_error = None
@@ -943,39 +939,6 @@ class Handler(BaseHTTPRequestHandler):
                 code = 202
         self.send(code)
 
-    def spectrum_events(self, channel):
-        """A low-overhead event stream for visible players; never carries audio."""
-        if channel is None:
-            return self.send(503)
-        meter=channel.spectrum
-        if not meter.clients.acquire(blocking=False):
-            return self.send(503)
-        try:
-            # Small meter frames should not wait for TCP packet coalescing.
-            self.connection.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
-            self.send_response(200)
-            self.send_header("Content-Type","text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control","no-cache, no-store, no-transform")
-            self.send_header("X-Accel-Buffering","no")
-            self.send_header("Connection","close")
-            self.end_headers()
-            revision=-1
-            deadline=time.monotonic()+120
-            # Reauthorize every two minutes. Broken connections exit on the
-            # next frame or heartbeat and never block the audio engine.
-            while not self.server.player.closed and time.monotonic()<deadline:
-                if isinstance(channel,MixChannel) and channel.stop.is_set():
-                    break
-                revision,levels=meter.wait_update(revision)
-                payload=json.dumps({"levels":levels},separators=(",",":")).encode()
-                self.wfile.write(b"data: "+payload+b"\n\n")
-                self.wfile.flush()
-        except (OSError,ValueError):
-            pass
-        finally:
-            meter.clients.release()
-            self.close_connection=True
-
     def do_GET(self):
         url = urlsplit(self.path)
         if url.path == "/":
@@ -994,12 +957,6 @@ class Handler(BaseHTTPRequestHandler):
         mix = query.get("channel")==["mix"]
         if role == "mix" and not mix:
             return self.send(403)
-        if url.path == "/spectrum/live":
-            return self.spectrum_events(p.mix if mix else p)
-        if url.path == "/spectrum":
-            channel = p.mix if mix else p
-            levels = channel.spectrum.snapshot() if channel is not None else [0.] * 7
-            return self.send(200, json.dumps({"levels": levels}, separators=(",",":")).encode())
         if mix:
             if url.path == "/status":
                 result = p.mix.snapshot() if p.mix else dict(station="ArtistRadio MIX",

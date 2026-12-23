@@ -179,8 +179,8 @@ main>section #play{grid-column:3}
 main>section #skipForward{grid-column:4}
 main>section #next{grid-column:5}
 #repeat svg,#next svg{width:38px;height:38px}
-#skipBack svg,#skipForward svg{width:42px;height:42px;stroke-width:2.1}
-#skipBack svg text,#skipForward svg text{font:700 11.5px system-ui,sans-serif;font-variant-numeric:tabular-nums;fill:currentColor;stroke:none}
+#skipBack svg,#skipForward svg{width:42px;height:42px;stroke-width:2.2}
+#skipBack svg text,#skipForward svg text{font:600 13px Arial,sans-serif;font-variant-numeric:tabular-nums;fill:currentColor;stroke:none}
 @media(min-width:900px) and (min-height:540px){#repeat svg,#next svg{width:42px;height:42px}#skipBack svg,#skipForward svg{width:46px;height:46px}}
 .menuActions{display:flex;gap:8px;margin:12px 0}
 .menuActions button{flex:1;background:#ffffff0b;border-radius:12px;padding:8px}
@@ -201,11 +201,7 @@ body.playing #glow:after{animation:ambient-breathe 12s ease-in-out infinite alte
 body.playing #art{animation-play-state:running}
 @keyframes cover-breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.027)}}
 #live{min-height:24px;line-height:24px}
-#eq{display:none;align-items:center;gap:3px;height:24px;margin-left:10px;vertical-align:middle}
-body.playing #live.onair #eq{display:inline-flex}
-#eq span{display:block;width:3.5px;height:24px;border-radius:2px;background:var(--accent);transform:scaleY(.10);will-change:transform}
-@media(min-width:900px) and (min-height:540px){#eq span{width:4px;height:26px}}
-@media(prefers-reduced-motion:reduce){body.playing #glow:after,#art,#qualityMenu:not([hidden]){animation:none}#eq span{transition:none}}
+@media(prefers-reduced-motion:reduce){body.playing #glow:after,#art,#qualityMenu:not([hidden]){animation:none}}
 @media(min-width:900px) and (min-height:540px){nav{width:min(100%,900px);justify-self:center;gap:0}nav #quality{flex-direction:row;font-size:16px;gap:12px}}
 
 #login{width:min(92vw,440px);padding:28px;max-height:90svh;overflow:auto}
@@ -219,11 +215,11 @@ body.playing #live.onair #eq{display:inline-flex}
 <div id="glow"></div>
 <main>
 <header><span class="row" style="gap:7px"><i data-i="wave"></i>ArtistRadio</span><span class="row"><button id="search" aria-label="Поиск"></button><button id="more" aria-label="Меню"></button></span></header>
-<h1><span id="station">ArtistRadio</span><span id="live"><span id="liveText">ПОДКЛЮЧЕНИЕ</span><span id="eq" aria-label="Спектр звука"><span title="40 Hz"></span><span title="60 Hz"></span><span title="125 Hz"></span><span title="1 kHz"></span><span title="4 kHz"></span><span title="8 kHz"></span><span title="16 kHz"></span></span></span></h1>
+<h1><span id="station">ArtistRadio</span><span id="live"><span id="liveText">ПОДКЛЮЧЕНИЕ</span></span></h1>
 <div id="art"><i data-i="wave"></i></div>
 <div id="details"><section><div class="clip"><h2 id="song">Прямой эфир</h2><p id="artist"></p><p id="album"></p></div><button id="heart" aria-label="Избранное"></button></section>
 <div id="bar"><div id="fill"></div><input id="seek" type="range" min="0" max="0" step="0.1" value="0" disabled aria-label="Перемотка эфира для всех слушателей"></div><div class="timeline"><small id="elapsed">0:00</small><div class="qualityControls"><small id="fade"></small></div><small id="left"></small></div></div>
-<section><button id="repeat" aria-label="Повтор станции" disabled></button><button id="skipBack" aria-label="На 15 секунд назад в эфире" title="На 15 секунд назад" disabled><svg aria-hidden="true" viewBox="0 0 32 32"><path d="M5.5 5.5v8h8M5.5 13.5A12 12 0 1 1 5.2 21.5"/><text x="16.5" y="21" text-anchor="middle">15</text></svg></button><button id="play" aria-label="Слушать" disabled></button><button id="skipForward" aria-label="На 15 секунд вперёд в эфире" title="На 15 секунд вперёд" disabled><svg aria-hidden="true" viewBox="0 0 32 32"><path d="M26.5 5.5v8h-8M26.5 13.5A12 12 0 1 0 26.8 21.5"/><text x="15.5" y="21" text-anchor="middle">15</text></svg></button><button id="next" aria-label="Следующий трек в эфире" disabled></button></section>
+<section><button id="repeat" aria-label="Повтор станции" disabled></button><button id="skipBack" aria-label="На 15 секунд назад в эфире" title="На 15 секунд назад" disabled><svg aria-hidden="true" viewBox="0 0 40 40"><path d="M9.4 9.4A15 15 0 1 1 5.9 25.1M9.4 2.5V9.4H16.3"/><text x="20" y="24.5" text-anchor="middle">15</text></svg></button><button id="play" aria-label="Слушать" disabled></button><button id="skipForward" aria-label="На 15 секунд вперёд в эфире" title="На 15 секунд вперёд" disabled><svg aria-hidden="true" viewBox="0 0 40 40"><path d="M30.6 9.4A15 15 0 1 0 34.1 25.1M30.6 2.5V9.4H23.7"/><text x="20" y="24.5" text-anchor="middle">15</text></svg></button><button id="next" aria-label="Следующий трек в эфире" disabled></button></section>
 <button id="up"><span class="thumb"><i data-i="wave"></i></span><span class="clip"><small>Далее в эфире</small><b id="upTitle">Очередь пуста</b></span></button>
 <nav><button class="active" id="air">Эфир</button><button id="stations">Станции</button><button id="library">Медиатека</button><div class="qualityWrap" id="qualityWrap"><button id="quality" aria-label="Качество звука" aria-expanded="false" aria-controls="qualityMenu">320 kb/s</button><div id="qualityMenu" role="group" aria-label="Выбрать качество звука" hidden><button id="quality128">128 kb/s</button><button id="quality192">192 kb/s</button><button id="quality320">320 kb/s</button></div></div></nav>
 </main>
@@ -367,7 +363,7 @@ async function logout(){
 }
 let data={},favorites={},favVersion='',favBusy=false,timer,stream,activePoll=null,anchor=null
 let seekDraft=null,seekGesture=null,seekSending=false
-let repeatSending=false,spectrumRequest=null,spectrumRetryAt=0,spectrumStreamRetryAt=0
+let repeatSending=false,nextSending=false
 const qualityOptions=['320','192','128']
 let quality='320',playAttempt=0
 try{localStorage.removeItem('arBuffer')}catch{}
@@ -427,7 +423,6 @@ function offline(){
  $('live').classList.remove('onair')
  $('seek').disabled=true;$('repeat').disabled=true
  $('skipBack').disabled=$('skipForward').disabled=true
- stopSpectrum()
  $('bar').classList.remove('seekable','drafting')
  seekDraft=null
 }
@@ -538,7 +533,7 @@ function render(d){
  $('fade').textContent=d.fade?'Crossfade':''
  $('upTitle').textContent=(d.next_station?'Станция: '+d.next_station:u.title)||'Очередь пуста'
  updateRepeat(d)
- $('play').disabled=channel==='mix'&&!d.live&&audio.paused;$('next').disabled=channel==='mix'||!d.live||d.fade||!!d.pending
+ $('play').disabled=channel==='mix'&&!d.live&&audio.paused;$('next').disabled=nextSending||channel==='mix'||d.role!=='admin'||!d.live||d.fade||!!d.pending||!!d.error
  if(d.pending)$('liveText').textContent='СМЕНА СТАНЦИИ'
  if((d.failed_requests||0)>(data.failed_requests??d.failed_requests))note('Не удалось прочитать заказанную песню.')
  if(panel.open&&$('heading').textContent==='Очередь'&&!dragging&&queueStamp!==stamp(d))drawQueue(d)
@@ -549,7 +544,6 @@ function render(d){
  if(t.id!==data.current?.id)nowPlaying(t)
  syncPosition()
  data=d
- if(!canDrawSpectrum()&&spectrumFrame!==null)stopSpectrum()
 }
 function currentPosition(){
  if(!anchor)return 0
@@ -616,113 +610,8 @@ function updateRepeat(d){
  button.title=label
  button.disabled=repeatSending||channel!=='main'||d.role!=='admin'||!d.live||!d.current||!!d.pending||!!d.error
 }
-// Update targets from the real spectrum independently of the display clock.
-const spectrumTargets=Array(7).fill(0),spectrumShown=Array(7).fill(0)
-// Display tuning only: 40 Hz and treble have full travel, low mids are subtle.
-// The underlying measured energy and the audio stream are unchanged.
-const spectrumTravel=[1,.17,.22,.52,1,1,1]
-const spectrumGain=[1.45,1,1,1.1,1.45,1.65,1.85]
-function meterTarget(value,i){
- const n=Number(value)
- return Number.isFinite(n)?spectrumTravel[i]*Math.min(1,Math.max(0,n)*spectrumGain[i]):0
-}
-let spectrumFrame=null,spectrumLastFrame=null,spectrumLastData=-Infinity
-function paintSpectrum(){
- const bars=$('eq').children
- for(let i=0;i<bars.length;i++)bars[i].style.transform='scaleY('+(.10+.90*spectrumShown[i])+')'
-}
-function resetSpectrumAnimation(){
- if(spectrumFrame!==null)cancelAnimationFrame(spectrumFrame)
- spectrumFrame=null;spectrumLastFrame=null;spectrumLastData=-Infinity
- spectrumTargets.fill(0);spectrumShown.fill(0);paintSpectrum()
-}
-function animateSpectrum(now){
- spectrumFrame=null
- if(!canDrawSpectrum()){resetSpectrumAnimation();return}
- const dt=spectrumLastFrame===null?1000/60:Math.max(0,Math.min(100,now-spectrumLastFrame))
- spectrumLastFrame=now
- for(let i=0;i<7;i++){
-  // Never invent a beat if the connection is silent or stalled.
-  const target=now-spectrumLastData>250?0:spectrumTargets[i]
-  const tau=target>spectrumShown[i]?10:60
-  spectrumShown[i]+=(target-spectrumShown[i])*(-Math.expm1(-dt/tau))
-  if(Math.abs(target-spectrumShown[i])<.001)spectrumShown[i]=target
- }
- paintSpectrum()
- spectrumFrame=requestAnimationFrame(animateSpectrum)
-}
-function drawSpectrum(levels=[]){
- for(let i=0;i<7;i++){
-  spectrumTargets[i]=meterTarget(levels[i],i)
- }
- spectrumLastData=performance.now()
- if(spectrumFrame===null&&canDrawSpectrum())spectrumFrame=requestAnimationFrame(animateSpectrum)
-}
-function stopSpectrum(){
- if(spectrumRequest)spectrumRequest.abort()
- spectrumRequest=null;spectrumRetryAt=0;spectrumStreamRetryAt=0
- resetSpectrumAnimation()
-}
-function canDrawSpectrum(){
- return !loginShown&&!document.hidden&&!audio.paused&&!audio.ended&&!audio.error&&
-  data.live&&!data.error&&!data.pending&&!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-}
-async function pollSpectrum(){
- if(spectrumRequest||performance.now()<spectrumRetryAt||!canDrawSpectrum())return
- const request=new AbortController(),target=channel
- spectrumRequest=request
- const valid=()=>spectrumRequest===request&&!request.signal.aborted&&target===channel&&canDrawSpectrum()
- let timeout=null,reader=null,fallBack=false
- function arm(ms){clearTimeout(timeout);timeout=setTimeout(()=>request.abort(),ms)}
- const push=typeof TextDecoder==='function'&&performance.now()>=spectrumStreamRetryAt
- try{
-  if(push){
-   // One small persistent SSE request; never poll the server 100 times/sec.
-   arm(1500)
-   const result=await api('/spectrum/live','GET',request.signal,target)
-   if(!result.body?.getReader)throw Error('No streaming response')
-   reader=result.body.getReader()
-   const decoder=new TextDecoder()
-   let pending='',received=false
-   while(valid()){
-    const chunk=await reader.read()
-    if(chunk.done)break
-    pending+=decoder.decode(chunk.value,{stream:true})
-    if(pending.length>65536)throw Error('Invalid meter response')
-    let end,last
-    while((end=pending.indexOf('\n\n'))>=0){
-     const event=pending.slice(0,end)
-     pending=pending.slice(end+2)
-     if(event.startsWith('data: '))last=JSON.parse(event.slice(6)).levels
-    }
-    if(last&&valid()){received=true;drawSpectrum(last);arm(1500)}
-   }
-   if((!received||request.signal.aborted)&&spectrumRequest===request)throw Error('No meter frames')
-  }else{
-   // Compatibility fallback for a proxy/browser buffering the SSE response.
-   arm(1500)
-   const result=await(await api('/spectrum','GET',request.signal,target)).json()
-   if(valid())drawSpectrum(result.levels)
-  }
- }catch{
-  if(spectrumRequest===request){
-   if(push){spectrumStreamRetryAt=performance.now()+30000;fallBack=true}
-   else{drawSpectrum();spectrumRetryAt=performance.now()+1500}
-  }
- }finally{
-  clearTimeout(timeout)
-  if(reader){try{reader.cancel().catch(()=>{})}catch{}}
-  request.abort()
-  if(spectrumRequest===request){
-   spectrumRequest=null
-   if(fallBack&&canDrawSpectrum())pollSpectrum()
-  }
- }
-}
-
 function playing(on){
  document.body.classList.toggle('playing',on);$('play').innerHTML=icon(on?'pause':'play');$('play').ariaLabel=on?'Пауза на телефоне':'Слушать'
- if(on)pollSpectrum();else stopSpectrum()
 }
 function playback(on){
  // Pause is local. Keep the last metadata and timing, even if the live station moves on.
@@ -761,7 +650,6 @@ function tune(target){
  const directory=data
  if(activePoll)activePoll.abort()
  activePoll=null
- stopSpectrum()
  channel=target
  document.body.dataset.channel=channel
  history.replaceState(null,'',channelPath())
@@ -809,9 +697,10 @@ $('repeat').onclick=async()=>{
  finally{repeatSending=false;updateRepeat(data);reconnect()}
 }
 $('next').onclick=async()=>{
- if($('next').disabled||channel!=='main'||data.role!=='admin')return
- if(!confirm('Переключить трек для всех слушателей?'))return
- try{await api('/next','POST');note('Команда отправлена')}catch(e){note(e.message)}
+ if(nextSending||$('next').disabled||channel!=='main'||data.role!=='admin')return
+ nextSending=true;$('next').disabled=true
+ try{await api('/next','POST')}catch(e){note(e.message)}
+ finally{nextSending=false;reconnect()}
 }
 $('heart').onclick=async()=>{
  const id=data.current?.id
@@ -1231,8 +1120,8 @@ function skipSeconds(delta){
 }
 $('skipBack').onclick=()=>skipSeconds(-15)
 $('skipForward').onclick=()=>skipSeconds(15)
-poll();setInterval(poll,900);setInterval(drawClock,250);setInterval(pollSpectrum,50)
-document.addEventListener('visibilitychange',()=>{if(document.hidden)stopSpectrum();reconnect()})
+poll();setInterval(poll,900);setInterval(drawClock,250)
+document.addEventListener('visibilitychange',reconnect)
 window.addEventListener('online',reconnect)
 window.addEventListener('pageshow',e=>{if(e.persisted)reconnect()})
 </script></html>

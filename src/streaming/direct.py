@@ -8,102 +8,13 @@ import socket
 import time
 import subprocess as sp
 from contextlib import contextmanager, closing, ExitStack
-from threading import Thread, Lock, Condition, BoundedSemaphore
+from threading import Thread, Lock
 
 import numpy as np
 
 RATE = 44100
 BLOCK = RATE // 10
-METER_HOP = RATE // 100  # 10 ms; independent of the crossfade/queue block size
 FLAGS = getattr(sp, "CREATE_NO_WINDOW", 0)
-
-
-class SpectrumMeter:
-    """Seven bands, updated every 10 ms using overlapping FFT windows.
-
-    Bass needs a longer window (four periods at 40 Hz); higher frequencies
-    use only the last 20 ms so short transients stay responsive.
-    Analysis PCM never changes the audio sent to Icecast.
-    """
-    CENTERS = (40, 60, 125, 1000, 4000, 8000, 16000)
-    EDGES = (10, 50, 87, 354, 2000, 5657, 11314, RATE/2)
-    BASS_WINDOW = RATE // 10
-    TREBLE_WINDOW = RATE // 50
-
-    def __init__(self):
-        self.lock = Lock()
-        self.changed = Condition(self.lock)
-        self.analysis_lock = Lock()
-        self.clients = BoundedSemaphore(16)
-        self.levels = (0.,) * 7
-        self.updated = 0.
-        self.revision = 0
-        self.samples = np.zeros((self.BASS_WINDOW, 2), dtype=np.float32)
-        self.pending = np.empty((0,2),dtype=np.float32)
-        self.bass = self._plan(self.BASS_WINDOW, self.EDGES[:4])
-        self.treble = self._plan(self.TREBLE_WINDOW, self.EDGES[3:])
-
-    @staticmethod
-    def _plan(n, edges):
-        window = np.hanning(n).astype(np.float32)
-        bins = np.fft.rfftfreq(n, 1/RATE)
-        slices = [slice(np.searchsorted(bins,lo),np.searchsorted(bins,hi))
-                  for lo,hi in zip(edges,edges[1:])]
-        normalizer=2.0/(n*float(np.sum(window**2)))
-        return window,slices,normalizer
-
-    @staticmethod
-    def _bands(samples, plan):
-        window,slices,norm=plan
-        power=np.mean(np.abs(np.fft.rfft(samples*window[:,None],axis=0))**2,axis=1)
-        return [max(0.,min(1.,(10*math.log10(max(1e-12,float(power[b].sum())*norm))+66)/52))
-                for b in slices]
-
-    def reset(self):
-        # Stop/reset can arrive from the Studio thread.
-        with self.analysis_lock:
-            self.samples.fill(0)
-            self.pending = self.pending[:0]
-            with self.changed:
-                self.levels = (0.,) * 7
-                self.updated = 0.
-                self.revision += 1
-                self.changed.notify_all()
-
-    def accept(self, pcm):
-        if not len(pcm):
-            return
-        with self.analysis_lock:
-            stereo=pcm.astype(np.float32)/32768.
-            if len(self.pending):
-                stereo=np.concatenate((self.pending,stereo))
-            for offset in range(0,len(stereo)-METER_HOP+1,METER_HOP):
-                self.samples[:-METER_HOP]=self.samples[METER_HOP:]
-                self.samples[-METER_HOP:]=stereo[offset:offset+METER_HOP]
-                levels=self._bands(self.samples,self.bass)
-                levels+=self._bands(self.samples[-self.TREBLE_WINDOW:],self.treble)
-                # Fast attack and single-hop release; no slow visual decay.
-                with self.changed:
-                    values=tuple(round(v if v>=old else old*.12+v*.88,3)
-                                 for old,v in zip(self.levels,levels))
-                    self.updated=time.monotonic()
-                    if values!=self.levels:
-                        self.levels=values
-                        self.revision+=1
-                        self.changed.notify_all()
-            remaining=len(stereo)%METER_HOP
-            self.pending=stereo[-remaining:].copy() if remaining else stereo[:0]
-
-    def snapshot(self):
-        with self.lock:
-            return list(self.levels if time.monotonic()-self.updated<1.0 else (0.,)*7)
-
-    def wait_update(self,revision,timeout=.5):
-        """One stream listener waits for a new frame, not another HTTP GET."""
-        with self.changed:
-            self.changed.wait_for(lambda:self.revision!=revision,timeout)
-            levels=self.levels if time.monotonic()-self.updated<1.0 else (0.,)*7
-            return self.revision,list(levels)
 
 
 class SeekControl:
@@ -427,9 +338,6 @@ def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, ski
     ) as encoder:
         errors = []
         qualities = getattr(mobile, "quality_streams", None)
-        meter = getattr(mobile, "spectrum", None)
-        if meter is not None:
-            meter.reset()
         if qualities is not None:
             qualities.begin(bitrate)
 
@@ -451,17 +359,7 @@ def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, ski
                             break
                         block = chunk[offset:offset+BLOCK]
                         pcm = block.tobytes()
-                        if meter is not None:
-                            # Keep the original program and variant block sizes.
-                            # Only the primary encoder write/analysis cadence is
-                            # finer; the audio bytes are exactly the same.
-                            for start in range(0,len(block),METER_HOP):
-                                frame=block[start:start+METER_HOP]
-                                encoder.stdin.write(frame.tobytes())
-                                encoder.stdin.flush()
-                                meter.accept(frame)
-                        else:
-                            encoder.stdin.write(pcm)
+                        encoder.stdin.write(pcm)
                         if qualities is not None:
                             qualities.publish(pcm)
                         if monitor:
@@ -469,8 +367,6 @@ def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, ski
                         if mobile:
                             mobile.advance(len(block))
         finally:
-            if meter is not None:
-                meter.reset()
             if qualities is not None:
                 qualities.end()
             encoder.kill()

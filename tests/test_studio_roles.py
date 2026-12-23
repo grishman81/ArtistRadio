@@ -186,33 +186,17 @@ class RolesTest(unittest.TestCase):
         self.assertEqual(p.snapshot()["repeat"],"station")
         self.assertEqual(self.call("/repeat?mode=one","admin","POST")[0],409)
 
-    def test_spectrum_is_real_and_scoped(self):
-        import numpy as np
-        from src.streaming.direct import RATE, BLOCK
+    def test_spectrum_disabled_in_main_and_mix(self):
         p=self.player
         p.mix=MixChannel(list(p.tracks.values()),p.port,"/radio-mix",320,5)
-        t=np.arange(BLOCK)/RATE
-        bass=(np.sin(2*np.pi*20*t)*18000).astype("<i2")
-        treble=(np.sin(2*np.pi*16000*t)*18000).astype("<i2")
-        # Inverted stereo channels must not cancel the analysis.
-        p.spectrum.accept(np.column_stack((bass,-bass)))
-        p.mix.spectrum.accept(np.column_stack((treble,treble)))
-        self.assertEqual(self.call("/spectrum")[0],403)
-        for role in ("admin","friend","guest"):
-            code,raw,_=self.call("/spectrum",role)
-            self.assertEqual(code,200)
-            vals=json.loads(raw)["levels"]
-            self.assertEqual(len(vals),7)
-            self.assertGreater(vals[0],.6)
-            self.assertGreater(vals[0],max(vals[1:]))
-        self.assertEqual(self.call("/spectrum","mix")[0],403)
-        code,raw,_=self.call("/spectrum?channel=mix","mix")
-        self.assertEqual(code,200)
-        vals=json.loads(raw)["levels"]
-        self.assertGreater(vals[-1],.6)
-        self.assertGreater(vals[-1],max(vals[:-1]))
-        p.spectrum.reset()
-        self.assertEqual(json.loads(self.call("/spectrum","guest")[1])["levels"],[0]*7)
+        self.assertFalse(hasattr(p,"spectrum"))
+        self.assertFalse(hasattr(p.mix,"spectrum"))
+        for path in ("/spectrum","/spectrum/live"):
+            self.assertEqual(self.call(path)[0],403)
+            self.assertEqual(self.call(path,"admin")[0],404)
+            for role in ("friend","guest","mix"):
+                self.assertEqual(self.call(path,role)[0],403)
+            self.assertEqual(self.call(path+"?channel=mix","mix")[0],403)
 
     @unittest.skipUnless(shutil.which("ffmpeg"),"requires FFmpeg")
     def test_repeat_real_audio_preserves_rotation_and_manual_skip(self):
