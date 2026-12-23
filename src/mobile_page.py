@@ -33,6 +33,7 @@ p{margin-top:4px;color:#eddee7}
 #song{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.13}
 #album{font-size:clamp(13px,3.8vw,15px);color:#e0d1db;margin-top:5px;white-space:normal;overflow-wrap:anywhere}
 #album:empty{display:none}
+#album:not(:empty):before{content:'Альбом: ';font-size:.85em;font-weight:500;color:#bbaab7;letter-spacing:.02em}
 #bar{position:relative;height:4px;background:#ffffff42;border-radius:4px;margin:16px 0 6px}
 #fill{position:relative;height:100%;max-width:100%;border-radius:4px;background:var(--accent);transition:width .25s linear}
 #bar.seekable #fill:after{content:'';position:absolute;right:-5px;top:50%;transform:translateY(-50%);width:10px;height:10px;border-radius:50%;background:var(--accent)}
@@ -51,7 +52,7 @@ small{font-size:13px;color:#dbced7}
 #quality{min-width:84px;min-height:34px;padding:4px 11px;font-size:12px;font-weight:650;letter-spacing:.1px;border:1px solid #fff3;border-radius:20px;background:#ffffff0b;white-space:nowrap}
 #quality:hover,#quality[aria-expanded=true]{background:#ffffff1a}
 #quality:after{content:'';width:6px;height:6px;border-top:1.5px solid currentColor;border-left:1.5px solid currentColor;transform:translateY(2px) rotate(45deg);margin-left:3px}
-#qualityMenu{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);z-index:5;min-width:126px;padding:5px;border-radius:16px;border:1px solid #fff3;background:#251b29;box-shadow:0 10px 24px #0006}
+#qualityMenu{position:absolute;bottom:calc(100% + 8px);left:0;z-index:5;min-width:126px;padding:5px;border-radius:16px;border:1px solid #fff3;background:#251b29;box-shadow:0 10px 24px #0006}
 #qualityMenu button{width:100%;font-size:14px;min-height:44px;border-radius:10px;padding-inline:12px;white-space:nowrap}
 #qualityMenu button:hover,#qualityMenu button:focus-visible{background:#ffffff17}
 #qualityMenu[hidden],#qualityMenu button[hidden]{display:none}
@@ -170,8 +171,8 @@ body:not([data-role="admin"]) #output{position:absolute;transform:translateX(-85
 <h1><span id="station">ArtistRadio</span><span id="live">ПОДКЛЮЧЕНИЕ</span></h1>
 <div id="art"><i data-i="wave"></i></div>
 <div id="details"><section><div class="clip"><h2 id="song">Прямой эфир</h2><p id="artist"></p><p id="album"></p></div><button id="heart" aria-label="Избранное"></button></section>
-<div id="bar"><div id="fill"></div><input id="seek" type="range" min="0" max="0" step="0.1" value="0" disabled aria-label="Перемотка эфира для всех слушателей"></div><div class="timeline"><small id="elapsed">0:00</small><div class="qualityControls"><small id="fade"></small><div class="qualityWrap" id="qualityWrap"><button id="quality" aria-label="Качество звука" aria-expanded="false" aria-controls="qualityMenu">320 kb/s</button><div id="qualityMenu" role="group" aria-label="Выбрать качество звука" hidden><button id="quality320">320 kb/s</button><button id="quality192">192 kb/s</button><button id="quality128">128 kb/s</button></div></div></div><small id="left"></small></div></div>
-<section><button id="output" aria-label="Аудиовыход"></button><button id="past" aria-label="История"></button><button id="play" aria-label="Слушать" disabled></button><button id="next" aria-label="Следующий трек в эфире" disabled></button><button id="queue" aria-label="Очередь"></button></section>
+<div id="bar"><div id="fill"></div><input id="seek" type="range" min="0" max="0" step="0.1" value="0" disabled aria-label="Перемотка эфира для всех слушателей"></div><div class="timeline"><small id="elapsed">0:00</small><div class="qualityControls"><small id="fade"></small></div><small id="left"></small></div></div>
+<section><div class="qualityWrap" id="qualityWrap"><button id="quality" aria-label="Качество звука" aria-expanded="false" aria-controls="qualityMenu">320 kb/s</button><div id="qualityMenu" role="group" aria-label="Выбрать качество звука" hidden><button id="quality320">320 kb/s</button><button id="quality192">192 kb/s</button><button id="quality128">128 kb/s</button></div></div><button id="past" aria-label="История"></button><button id="play" aria-label="Слушать" disabled></button><button id="next" aria-label="Следующий трек в эфире" disabled></button><button id="queue" aria-label="Очередь"></button></section>
 <button id="up"><span class="thumb"><i data-i="wave"></i></span><span class="clip"><small>Далее в эфире</small><b id="upTitle">Очередь пуста</b></span></button>
 <nav><button class="active" id="air">Эфир</button><button id="stations">Станции</button><button id="library">Медиатека</button></nav>
 </main>
@@ -184,7 +185,6 @@ const paths={
  search:'M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6',
  more:'M4 12h.2M12 12h.2M20 12h.2',
  heart:'M12 21 3 12C-3 4 7 0 12 7 17 0 27 4 21 12Z',
- output:'M4 16a10 10 0 1 1 16 0M7 13a6 6 0 1 1 10 0M12 14l-5 8h10Z',
  past:'M3 4v6h6M3 10a9 9 0 1 1 2 8M12 7v6l4 2',
  play:'M6 3l15 9-15 9Z',pause:'M6 4h4v16H6ZM15 4h4v16h-4Z',
  next:'M4 5l12 7-12 7ZM18 5h2v14h-2Z',queue:'M3 6h18M3 12h18M3 18h12',
@@ -508,7 +508,6 @@ $('next').onclick=async()=>{
  if(!confirm('Переключить трек для всех слушателей?'))return
  try{await api('/next','POST');note('Команда отправлена')}catch(e){note(e.message)}
 }
-$('output').onclick=()=>audio.webkitShowPlaybackTargetPicker?audio.webkitShowPlaybackTargetPicker():note('Выбери аудиовыход на устройстве')
 $('heart').onclick=async()=>{
  const id=data.current?.id
  if(!id||favBusy)return
