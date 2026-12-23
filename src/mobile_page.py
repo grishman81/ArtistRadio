@@ -166,18 +166,22 @@ input{width:100%;padding:12px;border:0;border-radius:10px;font:inherit;margin:10
 .trail{flex-wrap:wrap}
 .trail b{max-width:100%}
 .albumAdd{width:100%;border-radius:12px;background:#ff776817;margin:4px 0 12px}
-body:not([data-role="admin"]) :is(#heart,#next,#queue,#up,#past,#repeat,#stations,.albumAdd,.songActions button.playNow),
+body:not([data-role="admin"]) :is(#heart,#next,#skipBack,#skipForward,#up,#repeat,#stations,.albumAdd,.songActions button.playNow),
 body:not([data-role]) :is(#library,#search,#more),body[data-role="guest"] :is(#library,#search){display:none}
-body[data-channel="mix"] :is(#heart,#next,#queue,#up,#past,#repeat,#stations,#library,#search){display:none}
+body[data-channel="mix"] :is(#heart,#next,#skipBack,#skipForward,#up,#repeat,#stations,#library,#search){display:none}
 body[data-station-picker="true"] #stations{display:flex}
 body:not([data-role="admin"]) main>section{justify-content:center;gap:0}
 main>section{display:grid;grid-template-columns:1fr 1fr 1fr 1fr 1fr;justify-items:center;gap:0}
 main>section #repeat{grid-column:1;color:var(--accent)}
 main>section #repeat[data-mode="off"]{color:#fff8}
-main>section #past{grid-column:2}
+main>section #skipBack{grid-column:2}
 main>section #play{grid-column:3}
-main>section #next{grid-column:4}
-main>section #queue{grid-column:5}
+main>section #skipForward{grid-column:4}
+main>section #next{grid-column:5}
+#skipBack svg,#skipForward svg{width:29px;height:29px}
+#skipBack svg text,#skipForward svg text{font:700 8px system-ui,sans-serif;fill:currentColor;stroke:none}
+.menuActions{display:flex;gap:8px;margin:12px 0}
+.menuActions button{flex:1;background:#ffffff0b;border-radius:12px;padding:8px}
 body:not([data-role="admin"]) main>section{gap:0}
 nav{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:0;align-items:center}
 nav>button,nav .qualityWrap{width:100%;min-width:0;margin:0;justify-content:center}
@@ -197,7 +201,7 @@ body.playing #art{animation-play-state:running}
 #live{min-height:24px;line-height:24px}
 #eq{display:none;align-items:center;gap:3px;height:24px;margin-left:10px;vertical-align:middle}
 body.playing #live.onair #eq{display:inline-flex}
-#eq span{display:block;width:3.5px;height:24px;border-radius:2px;background:var(--accent);transform:scaleY(.10);transition:transform 10ms linear}
+#eq span{display:block;width:3.5px;height:24px;border-radius:2px;background:var(--accent);transform:scaleY(.10);will-change:transform}
 @media(min-width:900px) and (min-height:540px){#eq span{width:4px;height:26px}}
 @media(prefers-reduced-motion:reduce){body.playing #glow:after,#art,#qualityMenu:not([hidden]){animation:none}#eq span{transition:none}}
 @media(min-width:900px) and (min-height:540px){nav{width:min(100%,900px);justify-self:center;gap:0}nav #quality{flex-direction:row;font-size:16px;gap:12px}}
@@ -217,7 +221,7 @@ body.playing #live.onair #eq{display:inline-flex}
 <div id="art"><i data-i="wave"></i></div>
 <div id="details"><section><div class="clip"><h2 id="song">Прямой эфир</h2><p id="artist"></p><p id="album"></p></div><button id="heart" aria-label="Избранное"></button></section>
 <div id="bar"><div id="fill"></div><input id="seek" type="range" min="0" max="0" step="0.1" value="0" disabled aria-label="Перемотка эфира для всех слушателей"></div><div class="timeline"><small id="elapsed">0:00</small><div class="qualityControls"><small id="fade"></small></div><small id="left"></small></div></div>
-<section><button id="repeat" aria-label="Повтор станции" disabled></button><button id="past" aria-label="История"></button><button id="play" aria-label="Слушать" disabled></button><button id="next" aria-label="Следующий трек в эфире" disabled></button><button id="queue" aria-label="Очередь"></button></section>
+<section><button id="repeat" aria-label="Повтор станции" disabled></button><button id="skipBack" aria-label="На 15 секунд назад в эфире" title="На 15 секунд назад" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 3v6h6M4 9a9 9 0 1 1-1 6"/><text x="12" y="15" text-anchor="middle">15</text></svg></button><button id="play" aria-label="Слушать" disabled></button><button id="skipForward" aria-label="На 15 секунд вперёд в эфире" title="На 15 секунд вперёд" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 3v6h-6M20 9a9 9 0 1 0 1 6"/><text x="12" y="15" text-anchor="middle">15</text></svg></button><button id="next" aria-label="Следующий трек в эфире" disabled></button></section>
 <button id="up"><span class="thumb"><i data-i="wave"></i></span><span class="clip"><small>Далее в эфире</small><b id="upTitle">Очередь пуста</b></span></button>
 <nav><button class="active" id="air">Эфир</button><button id="stations">Станции</button><button id="library">Медиатека</button><div class="qualityWrap" id="qualityWrap"><button id="quality" aria-label="Качество звука" aria-expanded="false" aria-controls="qualityMenu">320 kb/s</button><div id="qualityMenu" role="group" aria-label="Выбрать качество звука" hidden><button id="quality128">128 kb/s</button><button id="quality192">192 kb/s</button><button id="quality320">320 kb/s</button></div></div></nav>
 </main>
@@ -413,12 +417,14 @@ function updateSeek(d){
  if(seekDraft&&(!enabled||seekDraft.id!==d.seek_id))seekDraft=null
  $('seek').max=d.current?.duration||0
  $('seek').disabled=!enabled
+ $('skipBack').disabled=$('skipForward').disabled=!enabled
  $('bar').classList.toggle('seekable',enabled)
  $('bar').classList.toggle('drafting',!!seekDraft)
 }
 function offline(){
  $('live').classList.remove('onair')
  $('seek').disabled=true;$('repeat').disabled=true
+ $('skipBack').disabled=$('skipForward').disabled=true
  stopSpectrum()
  $('bar').classList.remove('seekable','drafting')
  seekDraft=null
@@ -509,7 +515,7 @@ function render(d){
  document.body.dataset.role=d.role
  document.body.dataset.stationPicker=String(!!d.station_picker)
  stream=channel==='mix'?'/listen/mix':'/listen'
- $('more').ariaLabel=d.role==='admin'?'Избранное':'Доступ'
+ $('more').ariaLabel=d.role==='admin'?'Меню: избранное, история, очередь':'Доступ'
  $('station').textContent=d.station||'ArtistRadio'
  $('liveText').textContent=d.live?'В ЭФИРЕ':(channel==='mix'&&!d.running?'ЭФИР ОСТАНОВЛЕН':d.current?'НЕТ ОБНОВЛЕНИЙ':'ПОДКЛЮЧЕНИЕ')
  $('live').classList.toggle('onair',!!d.live&&!d.pending)
@@ -541,12 +547,18 @@ function render(d){
  if(t.id!==data.current?.id)nowPlaying(t)
  syncPosition()
  data=d
+ if(!canDrawSpectrum()&&spectrumFrame!==null)stopSpectrum()
+}
+function currentPosition(){
+ if(!anchor)return 0
+ const age=Math.max(0,(performance.now()-anchor.at)/1000)
+ return Math.max(0,Math.min(anchor.duration||Infinity,anchor.start+(anchor.live?Math.min(age,10):0)))
 }
 function drawClock(){
  if(!anchor||document.hidden)return
  const age=(performance.now()-anchor.at)/1000
  const n=anchor.duration
- const p=seekDraft?seekDraft.position:Math.min(n||Infinity,anchor.start+(anchor.live?Math.min(age,10):0))
+ const p=seekDraft?seekDraft.position:currentPosition()
  if(!seekDraft)$('seek').value=p
  $('elapsed').textContent=clock(p)
  $('left').textContent=n?'−'+clock(Math.max(0,n-Math.floor(p))):''
@@ -602,21 +614,49 @@ function updateRepeat(d){
  button.title=label
  button.disabled=repeatSending||channel!=='main'||d.role!=='admin'||!d.live||!d.current||!!d.pending||!!d.error
 }
-function drawSpectrum(levels=[]){
+// Update targets from the real spectrum independently of the display clock.
+const spectrumTargets=Array(7).fill(0),spectrumShown=Array(7).fill(0)
+let spectrumFrame=null,spectrumLastFrame=null,spectrumLastData=-Infinity
+function paintSpectrum(){
  const bars=$('eq').children
- for(let i=0;i<bars.length;i++){
-  const level=Number(levels[i])
-  bars[i].style.transform='scaleY('+(.10+.90*(Number.isFinite(level)?Math.max(0,Math.min(1,level)):0))+')'
+ for(let i=0;i<bars.length;i++)bars[i].style.transform='scaleY('+(.10+.90*spectrumShown[i])+')'
+}
+function resetSpectrumAnimation(){
+ if(spectrumFrame!==null)cancelAnimationFrame(spectrumFrame)
+ spectrumFrame=null;spectrumLastFrame=null;spectrumLastData=-Infinity
+ spectrumTargets.fill(0);spectrumShown.fill(0);paintSpectrum()
+}
+function animateSpectrum(now){
+ spectrumFrame=null
+ if(!canDrawSpectrum()){resetSpectrumAnimation();return}
+ const dt=spectrumLastFrame===null?1000/60:Math.max(0,Math.min(100,now-spectrumLastFrame))
+ spectrumLastFrame=now
+ for(let i=0;i<7;i++){
+  // Never invent a beat if the connection is silent or stalled.
+  const target=now-spectrumLastData>250?0:spectrumTargets[i]
+  const tau=target>spectrumShown[i]?10:60
+  spectrumShown[i]+=(target-spectrumShown[i])*(-Math.expm1(-dt/tau))
+  if(Math.abs(target-spectrumShown[i])<.001)spectrumShown[i]=target
  }
+ paintSpectrum()
+ spectrumFrame=requestAnimationFrame(animateSpectrum)
+}
+function drawSpectrum(levels=[]){
+ for(let i=0;i<7;i++){
+  const level=Number(levels[i])
+  spectrumTargets[i]=Number.isFinite(level)?Math.max(0,Math.min(1,level)):0
+ }
+ spectrumLastData=performance.now()
+ if(spectrumFrame===null&&canDrawSpectrum())spectrumFrame=requestAnimationFrame(animateSpectrum)
 }
 function stopSpectrum(){
  if(spectrumRequest)spectrumRequest.abort()
  spectrumRequest=null;spectrumRetryAt=0;spectrumStreamRetryAt=0
- drawSpectrum()
+ resetSpectrumAnimation()
 }
 function canDrawSpectrum(){
  return !loginShown&&!document.hidden&&!audio.paused&&!audio.ended&&!audio.error&&
-  data.live&&!data.error&&!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  data.live&&!data.error&&!data.pending&&!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 }
 async function pollSpectrum(){
  if(spectrumRequest||performance.now()<spectrumRetryAt||!canDrawSpectrum())return
@@ -760,6 +800,7 @@ $('repeat').onclick=async()=>{
  finally{repeatSending=false;updateRepeat(data);reconnect()}
 }
 $('next').onclick=async()=>{
+ if($('next').disabled||channel!=='main'||data.role!=='admin')return
  if(!confirm('Переключить трек для всех слушателей?'))return
  try{await api('/next','POST');note('Команда отправлена')}catch(e){note(e.message)}
 }
@@ -857,8 +898,9 @@ function drawQueue(d){
   box.append(row)
  }
 }
-$('queue').onclick=$('up').onclick=()=>{show('Очередь');drawQueue(data)}
-$('past').onclick=async()=>{
+function openQueue(){show('Очередь');drawQueue(data)}
+$('up').onclick=openQueue
+async function openHistory(){
  show('История')
  try{const rows=await(await api('/history')).json();if($('heading').textContent==='История')items(rows)}
  catch(e){$('list').textContent=e.message}
@@ -868,6 +910,10 @@ $('more').onclick=()=>{
  show(admin?'Избранное':'Доступ')
  $('list').append(make('p','',channel==='mix'?'MIX · только прослушивание':admin?'Администратор':data.role==='friend'?'Друг · можно заказывать песни':'Гость · прослушивание'))
  if(admin){
+ const actions=make('div','menuActions')
+ const past=make('button','','История'),queue=make('button','','Очередь')
+ past.insertAdjacentHTML('afterbegin',icon('past'));queue.insertAdjacentHTML('afterbegin',icon('queue'))
+ past.onclick=openHistory;queue.onclick=openQueue;actions.append(past,queue);$('list').append(actions)
  const rows=make('div','');rows.id='favoriteRows';$('list').append(rows)
  items(Object.values(favorites),rows);refreshFavorites()
  const legacy=Object.keys(JSON.parse(localStorage.arFav||'{}')).filter(k=>/^[a-f0-9]{24}$/.test(k))
@@ -1158,17 +1204,24 @@ seekInput.addEventListener('input',()=>{
  $('bar').classList.add('drafting')
  drawClock()
 })
-seekInput.addEventListener('change',async()=>{
- const draft=seekDraft
- if(!draft||!seekEnabled(data)||draft.id!==data.seek_id||seekSending)return
+async function sendSeek(draft){
+ if(!draft||!seekEnabled(data)||draft.id!==data.seek_id||seekSending||!Number.isFinite(draft.position))return
  seekSending=true
  seekDraft=null
  updateSeek(data)
  try{
-  await api('/seek?id='+encodeURIComponent(draft.id)+'&position='+encodeURIComponent(draft.position),'POST')
+  const position=Math.max(0,Math.min(data.current.duration,draft.position))
+  await api('/seek?id='+encodeURIComponent(draft.id)+'&position='+encodeURIComponent(position),'POST')
   note('Перемотка для всех слушателей')
  }catch(e){note(e.message)}finally{seekSending=false;reconnect()}
-})
+}
+seekInput.addEventListener('change',()=>sendSeek(seekDraft))
+function skipSeconds(delta){
+ if(!seekEnabled(data)||seekSending||$('seek').disabled||!anchor||(performance.now()-anchor.at)>=10000)return
+ return sendSeek({id:data.seek_id,position:currentPosition()+delta})
+}
+$('skipBack').onclick=()=>skipSeconds(-15)
+$('skipForward').onclick=()=>skipSeconds(15)
 poll();setInterval(poll,900);setInterval(drawClock,250);setInterval(pollSpectrum,50)
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stopSpectrum();reconnect()})
 window.addEventListener('online',reconnect)
