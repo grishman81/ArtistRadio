@@ -171,10 +171,13 @@ main>section #play{grid-column:3}
 main>section #next{grid-column:4}
 main>section #queue{grid-column:5}
 body:not([data-role="admin"]) main>section{gap:0}
-nav .qualityWrap{margin-left:auto;flex-shrink:0}
-nav #quality{min-width:76px;min-height:34px;padding:4px 8px;flex:none}
-nav #qualityMenu button{flex:none}
-nav{gap:4px}
+nav{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:0;align-items:center}
+nav>button,nav .qualityWrap{width:100%;min-width:0;margin:0;justify-content:center}
+nav #quality{width:100%;min-width:0;min-height:44px;padding:0;flex:none;flex-direction:column;gap:5px;font:inherit;font-size:12px;font-weight:400;border:0;border-radius:0;background:none}
+nav #quality:hover,nav #quality[aria-expanded=true]{background:none;color:var(--accent)}
+nav #qualityMenu button{flex:none;flex-direction:row;justify-content:space-between}
+#qualityMenu button[aria-pressed=true]:after{content:'✓';color:var(--accent)}
+
 #qualityMenu:not([hidden]){animation:quality-in .18s ease-out}
 @keyframes quality-in{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:translateY(0)}}
 #glow:after{content:'';position:absolute;inset:0;background:radial-gradient(ellipse at 20% 65%,var(--tone,#b36165),transparent 65%);opacity:0;pointer-events:none}
@@ -188,7 +191,7 @@ body.playing #live .eq{display:inline-flex}
 @keyframes eq-breathe{from{transform:scaleY(.25)}to{transform:scaleY(1)}}
 body.playing #live.onair:after{content:'';display:inline-block;width:15px;height:12px;margin-left:8px;vertical-align:middle;background:linear-gradient(var(--accent),var(--accent)) left center/3px 55% no-repeat,linear-gradient(var(--accent),var(--accent)) center/3px 100% no-repeat,linear-gradient(var(--accent),var(--accent)) right center/3px 70% no-repeat;animation:eq-breathe .8s ease-in-out infinite alternate}
 @media(prefers-reduced-motion:reduce){body.playing #glow:after,body.playing #live.onair:after,#qualityMenu:not([hidden]){animation:none} }
-@media(min-width:900px){nav .qualityWrap{margin-left:0}nav{gap:4vw}}
+@media(min-width:900px) and (min-height:540px){nav{width:min(100%,900px);justify-self:center;gap:0}nav #quality{flex-direction:row;font-size:16px;gap:12px}}
 
 </style>
 <div id="glow"></div>
@@ -242,9 +245,9 @@ const qualityOptions=['320','192','128']
 let quality='320',playAttempt=0
 try{if(qualityOptions.includes(localStorage.arQuality))quality=localStorage.arQuality}catch{}
 function displayQuality(){
- $('quality').textContent=quality+' kb/s'
+ $('quality').innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h7m4 0h7M3 12h12m4 0h2M3 18h3m4 0h11"/><circle cx="12" cy="6" r="2"/><circle cx="17" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg><span>Качество</span>'
  $('quality').setAttribute('aria-label','Качество звука: '+quality+' kb/s')
- for(const rate of qualityOptions)$('quality'+rate).hidden=rate===quality
+ for(const rate of qualityOptions){$('quality'+rate).hidden=false;$('quality'+rate).setAttribute('aria-pressed',String(rate===quality))}
 }
 function openQuality(open){
  $('qualityMenu').hidden=!open
