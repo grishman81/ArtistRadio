@@ -77,11 +77,19 @@ class TestMobile(unittest.TestCase):
             seen = []
             progress = set()
             sent = False
+            alternate = []
+            alternate_listener = None
             try:
                 deadline = time.monotonic()+12
                 while time.monotonic() < deadline and worker.is_alive():
                     state = self.state()
                     if state["live"]:
+                        if alternate_listener is None:
+                            alternate_listener=self.player.quality_streams.subscribe(192)
+                            block=alternate_listener.read(timeout=5)
+                            if block:
+                                alternate.append(block)
+                            alternate_listener.close()
                         title = state["current"]["title"]
                         if len(seen) == 1:
                             progress.add(state["position"])
@@ -98,6 +106,8 @@ class TestMobile(unittest.TestCase):
                 worker.join(5)
             self.assertFalse(worker.is_alive())
             self.assertFalse(errors, errors)
+            self.assertTrue(alternate,"the real broadcast feeds the additional quality")
+            self.assertTrue(alternate_listener.closed.is_set())
             self.assertTrue(sent)
             self.assertGreater(len(progress), 2)
             self.assertEqual(len(seen), 3)

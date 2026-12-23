@@ -288,6 +288,9 @@ def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, ski
         args, stdin=sp.PIPE, stdout=sp.PIPE
     ) as encoder:
         errors = []
+        qualities = getattr(mobile, "quality_streams", None)
+        if qualities is not None:
+            qualities.begin(bitrate)
 
         def send():
             try:
@@ -306,12 +309,17 @@ def broadcast(tracks, port, mount, password, bitrate, seconds, notice, stop, ski
                         if stop.is_set():
                             break
                         block = chunk[offset:offset+BLOCK]
-                        encoder.stdin.write(block.tobytes())
+                        pcm = block.tobytes()
+                        encoder.stdin.write(pcm)
+                        if qualities is not None:
+                            qualities.publish(pcm)
                         if monitor:
                             monitor.accept(block)
                         if mobile:
                             mobile.advance(len(block))
         finally:
+            if qualities is not None:
+                qualities.end()
             encoder.kill()
             pump.join()
             if errors:

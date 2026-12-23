@@ -10,6 +10,31 @@ from mutagen import File
 from .models import Track
 
 
+def tag_value(tags, *names):
+    for name in names:
+        try:
+            present = name in tags
+        except ValueError:  # MP4 keys are illegal in Vorbis comments
+            continue
+        if present:
+            value = tags[name]
+            if isinstance(value, list):
+                if not value:
+                    continue
+                return str(value[0])
+            return str(value)
+    return ""
+
+
+def album_tag(tags):
+    return tag_value(tags, "TALB", "ALBUM", "\xa9alb").strip()
+
+
+def read_album_tag(filename):
+    audio = File(filename)
+    return album_tag(audio.tags or {}) if audio is not None else ""
+
+
 class MetadataReader:
 
     def read(
@@ -40,25 +65,7 @@ class MetadataReader:
         tags = audio.tags or {}
 
         def get_tag(*names):
-
-            for name in names:
-
-                try:
-                    present = name in tags
-                except ValueError:  # MP4 keys are illegal in Vorbis comments
-                    continue
-                if present:
-
-                    value = tags[name]
-
-                    if isinstance(value, list):
-                        if not value:
-                            continue
-                        return str(value[0])
-
-                    return str(value)
-
-            return ""
+            return tag_value(tags, *names)
 
         def number(*names):
             # MP4 stores pairs, ID3 and Vorbis commonly use "3/12".
@@ -99,11 +106,8 @@ class MetadataReader:
         # Album
         #
 
-        track.album = get_tag(
-            "TALB",
-            "ALBUM",
-            "\xa9alb",
-        )
+        track.album_tag = album_tag(tags)
+        track.album = track.album_tag
 
         if not track.album:
 

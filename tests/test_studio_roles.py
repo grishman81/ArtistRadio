@@ -1,5 +1,8 @@
 import json
+import shutil
+import subprocess
 import threading
+import time
 import unittest
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -186,3 +189,112 @@ class RolesTest(unittest.TestCase):
         self.assertEqual(mix.snapshot()["position"],3)
         mix.close()
         self.assertFalse(json.loads(self.call("/status","admin")[1])["mix_live"])
+
+    def test_quality_api_native_and_permissions(self):
+        p=self.player
+        mix=p.mix=MixChannel(p.tracks.values(),p.port,"/radio-mix",192,5)
+        p.quality_streams.begin(320)
+        mix.quality_streams.begin(192)
+        main_cookie=self.call("/status","guest")[2].split(";")[0]
+        mix_cookie=self.call("/status?channel=mix","mix")[2].split(";")[0]
+        self.assertEqual(self.call("/listen?quality=320",cookie=main_cookie)[:2],
+                         (200,b"MP3 test data"))
+        self.assertEqual(self.call("/listen/mix?quality=192",cookie=mix_cookie)[:2],
+                         (200,b"MIX test data"))
+        self.assertEqual(self.call("/listen/mix?quality=128",cookie=main_cookie)[0],403)
+        self.assertEqual(self.call("/listen?quality=128",cookie=mix_cookie)[0],403)
+        for invalid in ("256","foo","","128&quality=192"):
+            self.assertEqual(self.call("/listen?quality="+invalid,cookie=main_cookie)[0],400)
+        p.quality_streams.end()
+        self.assertEqual(self.call("/listen?quality=128",cookie=main_cookie)[0],503)
+        mix.close()
+        self.assertEqual(self.call("/listen/mix?quality=320",cookie=mix_cookie)[0],503)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"),"requires FFmpeg")
+    def test_real_quality_variants_shared_and_channel_isolated(self):
+        import numpy as np
+        p=self.player
+        mix=p.mix=MixChannel(p.tracks.values(),p.port,"/radio-mix",192,5)
+        p.quality_streams.begin(320)
+        mix.quality_streams.begin(192)
+        main_cookie=self.call("/status","guest")[2].split(";")[0]
+        mix_cookie=self.call("/status?channel=mix","mix")[2].split(";")[0]
+        def pcm(hz):
+            mono=(9000*np.sin(2*np.pi*hz*np.arange(4410)/44100)).astype("<i2")
+            return np.repeat(mono[:,None],2,axis=1).tobytes()
+        main_pcm,mix_pcm=pcm(440),pcm(880)
+        done=threading.Event()
+        def feed():
+            while not done.is_set():
+                p.quality_streams.publish(main_pcm)
+                mix.quality_streams.publish(mix_pcm)
+                done.wait(.08)
+        feeder=threading.Thread(target=feed,daemon=True)
+        feeder.start()
+        captured={}
+        errors=[]
+        def listen(name,path,cookie):
+            conn=HTTPConnection(*p.server.server_address,timeout=12)
+            try:
+                conn.request("GET",path,headers={"Cookie":cookie})
+                response=conn.getresponse()
+                if response.status!=200:
+                    raise AssertionError((name,response.status))
+                captured[name]=(response.getheader("icy-br"),response.read(20000))
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                conn.close()
+        workers=[threading.Thread(target=listen,args=x,daemon=True) for x in (
+            ("128a","/listen?quality=128",main_cookie),
+            ("128b","/listen?quality=128",main_cookie),
+            ("192","/listen?quality=192",main_cookie),
+            ("320","/listen/mix?quality=320",mix_cookie))]
+        try:
+            for worker in workers:
+                worker.start()
+            deadline=time.monotonic()+5
+            shared=False
+            while time.monotonic()<deadline:
+                with p.quality_streams.lock:
+                    variant=p.quality_streams.variants.get(128)
+                if variant:
+                    with variant.lock:
+                        shared=len(variant.clients)==2
+                    if shared:
+                        break
+                time.sleep(.02)
+            self.assertTrue(shared,"two listeners should share one 128 kb/s encoder")
+            for worker in workers:
+                worker.join(13)
+            self.assertFalse(any(worker.is_alive() for worker in workers))
+            self.assertFalse(errors,errors)
+            self.assertEqual(set(captured),{"128a","128b","192","320"})
+            rates=(0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0)
+            for name,(header,data) in captured.items():
+                expected=int(name[:3])
+                self.assertEqual(header,str(expected))
+                self.assertEqual(len(data),20000)
+                # Check successive MPEG1 Layer III frames, not just HTTP metadata.
+                frame_rates=[]
+                for i in range(len(data)-4):
+                    if data[i]==255 and data[i+1]&0xfe==0xfa and data[i+2]&12==0:
+                        bitrate=rates[data[i+2]>>4]
+                        step=(144000*bitrate)//44100+((data[i+2]>>1)&1)
+                        if step and i+step+3<len(data) and data[i+step]==255 and data[i+step+1]&0xfe==0xfa:
+                            frame_rates.append(bitrate)
+                self.assertGreaterEqual(frame_rates.count(expected),10)
+                decoded=subprocess.run(["ffmpeg","-v","error","-f","mp3","-i","pipe:0",
+                                        "-ac","1","-f","s16le","pipe:1"],input=data,
+                                       stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True).stdout
+                signal=np.frombuffer(decoded,dtype="<i2").astype(float)
+                spectrum=np.abs(np.fft.rfft(signal*np.hanning(len(signal))))
+                tone=np.argmax(spectrum)*44100/len(signal)
+                self.assertAlmostEqual(tone,880 if name=="320" else 440,delta=8)
+            self.assertFalse(p.skip.is_set())
+            self.assertFalse(mix.stop.is_set())
+        finally:
+            done.set()
+            feeder.join(2)
+            p.quality_streams.end()
+            mix.close()

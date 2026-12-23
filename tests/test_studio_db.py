@@ -4,10 +4,11 @@ import unittest
 from http.client import HTTPConnection
 from pathlib import Path
 from threading import Event
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from src.library.models import Track
-from src.mobile import Mobile, key
+from src.mobile import Mobile, info, key
 from src.studio_db import StudioDB
 
 
@@ -43,6 +44,45 @@ class DatabaseTest(unittest.TestCase):
         restored = StudioDB(self.root,self.base).load()
         self.assertEqual([t.title for t in restored["Тест"]],["b","c","d"])
         self.assertEqual(StudioDB(self.base,self.base).load(),{})
+
+    def test_album_tag_catalog_roundtrip(self):
+        def read(p):
+            return Track(path=p, title=p.stem, artist="Тест", album="Folder",
+                         album_tag="Tagged" if p.stem == "a" else "")
+        self.reader.read.side_effect = read
+        self.scan()
+        restored = self.db.load()["Тест"]
+        self.assertEqual([t.album_tag for t in restored], ["Tagged", "", ""])
+        self.assertEqual(info(restored[0], playing=True)["album_tag"], "Tagged")
+        self.assertEqual(info(restored[1], playing=True)["album_tag"], "")
+
+    def test_legacy_album_tag_lazy(self):
+        try:
+            from src.library.metadata import MetadataReader
+        except ImportError:
+            self.skipTest("Mutagen is not installed")
+        self.scan()
+        # Simulate the old on-disk schema (no separate tag field).
+        with self.db.open() as db, db:
+            rows = db.execute("SELECT path, meta FROM songs").fetchall()
+            for path, meta in rows:
+                data = json.loads(meta)
+                data.pop("album_tag", None)
+                data["album"] = "Folder"
+                db.execute("UPDATE songs SET meta=? WHERE path=?",
+                           (json.dumps(data), path))
+        a,b,c = self.db.load()["Тест"]
+        self.assertIsNone(a.album_tag)
+        with patch("src.library.metadata.File", return_value=SimpleNamespace(tags={"ALBUM": ["Tagged"]})) as reader:
+            self.assertEqual(info(a, playing=True)["album_tag"], "Tagged")
+            self.assertEqual(info(a, playing=True)["album_tag"], "Tagged")
+            reader.assert_called_once_with(a.path)
+        with patch("src.library.metadata.File", return_value=SimpleNamespace(tags={})) as reader:
+            self.assertEqual(info(b, playing=True)["album_tag"], "")
+            self.assertEqual(b.album, "Folder")
+            new = MetadataReader().read(c.path)
+            self.assertEqual(new.album_tag, "")
+            self.assertEqual(new.album, c.path.parent.name)
 
     def test_interrupted_or_unavailable(self):
         self.scan()

@@ -51,3 +51,6 @@ class Track:
     modified: float = 0.0
     path: Optional[Path] = None
     artwork: Artwork = field(default_factory=Artwork)
+    # None means an older catalog entry, "" means a verified missing tag.
+    # The album field still supports the existing folder-based catalog.
+    album_tag: Optional[str] = None

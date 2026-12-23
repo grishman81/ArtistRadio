@@ -90,7 +90,7 @@ class StudioDB:
                             t = reader.read(path)
                             parts = path.relative_to(self.root).parts
                             t.artist = t.artist.strip() or (parts[0] if len(parts)>1 else "Без исполнителя")
-                            fields = ("artist","album","title","track","disc","duration","year","genre",
+                            fields = ("artist","album","album_tag","title","track","disc","duration","year","genre",
                                       "format","bitrate","sample_rate")
                             meta = json.dumps({k:getattr(t,k) for k in fields},ensure_ascii=False)
                         except Exception:

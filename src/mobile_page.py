@@ -28,6 +28,11 @@ img{position:absolute;width:100%;height:100%;object-fit:cover;inset:0;transition
 h2{font-size:clamp(22px,6vw,29px);letter-spacing:-.7px}
 p{margin-top:4px;color:#eddee7}
 .clip,h1,h2,p,b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+#details>section>.clip{flex:1;min-width:0}
+#heart{flex-shrink:0}
+#song{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.13}
+#album{font-size:clamp(13px,3.8vw,15px);color:#e0d1db;margin-top:5px;white-space:normal;overflow-wrap:anywhere}
+#album:empty{display:none}
 #bar{position:relative;height:4px;background:#ffffff42;border-radius:4px;margin:16px 0 6px}
 #fill{position:relative;height:100%;max-width:100%;border-radius:4px;background:var(--accent);transition:width .25s linear}
 #bar.seekable #fill:after{content:'';position:absolute;right:-5px;top:50%;transform:translateY(-50%);width:10px;height:10px;border-radius:50%;background:var(--accent)}
@@ -37,6 +42,19 @@ p{margin-top:4px;color:#eddee7}
 #seek:disabled{pointer-events:none}
 body:not([data-role="admin"]) #seek,body[data-channel="mix"] #seek{display:none}
 small{font-size:13px;color:#dbced7}
+.timeline{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:7px}
+#left{text-align:right}
+.qualityControls{display:flex;align-items:center;justify-content:center;gap:6px;min-width:0}
+#fade:empty{display:none}
+#fade{font-size:11px;color:#e3c9c4}
+.qualityWrap{position:relative;display:flex;justify-content:center}
+#quality{min-width:84px;min-height:34px;padding:4px 11px;font-size:12px;font-weight:650;letter-spacing:.1px;border:1px solid #fff3;border-radius:20px;background:#ffffff0b;white-space:nowrap}
+#quality:hover,#quality[aria-expanded=true]{background:#ffffff1a}
+#quality:after{content:'';width:6px;height:6px;border-top:1.5px solid currentColor;border-left:1.5px solid currentColor;transform:translateY(2px) rotate(45deg);margin-left:3px}
+#qualityMenu{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);z-index:5;min-width:126px;padding:5px;border-radius:16px;border:1px solid #fff3;background:#251b29;box-shadow:0 10px 24px #0006}
+#qualityMenu button{width:100%;font-size:14px;min-height:44px;border-radius:10px;padding-inline:12px;white-space:nowrap}
+#qualityMenu button:hover,#qualityMenu button:focus-visible{background:#ffffff17}
+#qualityMenu[hidden],#qualityMenu button[hidden]{display:none}
 #play{background:white;color:#100b12;border-radius:50%;width:66px;height:66px}
 #play svg,#next svg{width:31px;height:31px}
 .active,#heart.active{color:var(--accent)}
@@ -62,12 +80,12 @@ input{width:100%;padding:12px;border:0;border-radius:10px;font:inherit;margin:10
  header{grid-area:head;font-size:30px}
  h1{grid-area:station;text-align:left;align-self:end;font-size:clamp(21px,1.9vw,32px)}
  #live{margin-top:12px;color:#ffb6ab;letter-spacing:3px}
- #art{grid-area:cover;width:min(100%,70vh);border-radius:24px;
+ #art{grid-area:cover;width:min(80%,56vh);border-radius:24px;
  box-shadow:0 24px 70px #0006;align-self:center}
  #details{grid-area:details;min-width:0}
- #song{font-size:clamp(32px,3vw,56px);white-space:normal;display:-webkit-box;
- -webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.1;overflow-wrap:anywhere}
+ #song{font-size:clamp(32px,3vw,56px)}
  #artist{font-size:clamp(18px,1.55vw,28px);margin-top:10px}
+ #album{font-size:clamp(15px,1.2vw,21px);margin-top:7px}
  #bar{margin:clamp(18px,3vh,36px) 0 10px;height:6px}
  small{font-size:15px;font-variant-numeric:tabular-nums}
  main>section{grid-area:controls;width:100%;max-width:560px;justify-self:center}
@@ -87,7 +105,7 @@ input{width:100%;padding:12px;border:0;border-radius:10px;font:inherit;margin:10
 .directory .finder{position:sticky;top:0;background:#1a141e;z-index:2;padding:0 0 10px}
 .stationFilter{width:100%;margin:8px 0;color:#fff;background:#302733;border:1px solid #fff3;border-radius:12px;padding:10px;font:inherit}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(150px,43%),1fr));gap:20px 14px}
-.card{position:relative;display:block;min-width:0;text-align:left;border-radius:16px}
+.card{position:relative;display:block;min-width:0;text-align:left;border-radius:16px;align-self:start}
 .portrait{display:grid;place-items:center;position:relative;overflow:hidden;border-radius:15px;
  aspect-ratio:1;background:linear-gradient(145deg,hsl(var(--h) 47% 47%),hsl(var(--h) 36% 16%));font-size:36px;font-weight:700}
 .card b{font-size:16px;margin:9px 0 3px}
@@ -102,7 +120,6 @@ input{width:100%;padding:12px;border:0;border-radius:10px;font:inherit;margin:10
 .mixPortrait:after{content:'';position:absolute;inset:12%;border:1px solid #ffc8a92a;border-radius:50%;pointer-events:none}
 .mixCard .badge.mixLive:before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:#ff7768;margin-right:6px;vertical-align:1px;animation:onair-pulse 1.65s ease-out infinite}
 @media(prefers-reduced-motion:reduce){.mixCard .badge.mixLive:before{animation:none}}
-.mixCard small{white-space:normal;line-height:1.35}
 .pager{display:flex;align-items:center;justify-content:space-between;margin-top:18px;border-top:1px solid #fff2;padding-top:10px}
 .pager button{color:var(--accent);padding:0 6px}
 @media(max-width:500px){#panel.directory{padding-inline:15px}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -152,8 +169,8 @@ body:not([data-role="admin"]) #output{position:absolute;transform:translateX(-85
 <header><span class="row" style="gap:7px"><i data-i="wave"></i>ArtistRadio</span><span class="row"><button id="search" aria-label="Поиск"></button><button id="more" aria-label="Меню"></button></span></header>
 <h1><span id="station">ArtistRadio</span><span id="live">ПОДКЛЮЧЕНИЕ</span></h1>
 <div id="art"><i data-i="wave"></i></div>
-<div id="details"><section><div class="clip"><h2 id="song">Прямой эфир</h2><p id="artist"></p></div><button id="heart" aria-label="Избранное"></button></section>
-<div id="bar"><div id="fill"></div><input id="seek" type="range" min="0" max="0" step="0.1" value="0" disabled aria-label="Перемотка эфира для всех слушателей"></div><small class="row"><span id="elapsed">0:00</span><span id="fade"></span><span id="left"></span></small></div>
+<div id="details"><section><div class="clip"><h2 id="song">Прямой эфир</h2><p id="artist"></p><p id="album"></p></div><button id="heart" aria-label="Избранное"></button></section>
+<div id="bar"><div id="fill"></div><input id="seek" type="range" min="0" max="0" step="0.1" value="0" disabled aria-label="Перемотка эфира для всех слушателей"></div><div class="timeline"><small id="elapsed">0:00</small><div class="qualityControls"><small id="fade"></small><div class="qualityWrap" id="qualityWrap"><button id="quality" aria-label="Качество звука" aria-expanded="false" aria-controls="qualityMenu">320 kb/s</button><div id="qualityMenu" role="group" aria-label="Выбрать качество звука" hidden><button id="quality320">320 kb/s</button><button id="quality192">192 kb/s</button><button id="quality128">128 kb/s</button></div></div></div><small id="left"></small></div></div>
 <section><button id="output" aria-label="Аудиовыход"></button><button id="past" aria-label="История"></button><button id="play" aria-label="Слушать" disabled></button><button id="next" aria-label="Следующий трек в эфире" disabled></button><button id="queue" aria-label="Очередь"></button></section>
 <button id="up"><span class="thumb"><i data-i="wave"></i></span><span class="clip"><small>Далее в эфире</small><b id="upTitle">Очередь пуста</b></span></button>
 <nav><button class="active" id="air">Эфир</button><button id="stations">Станции</button><button id="library">Медиатека</button></nav>
@@ -195,6 +212,50 @@ document.body.dataset.channel=channel
 if(token){sessionStorage[sessionKey]=token;history.replaceState(null,'',channelPath())}
 let data={},favorites={},favVersion='',favBusy=false,timer,stream,activePoll=null,anchor=null
 let seekDraft=null,seekGesture=null,seekSending=false
+const qualityOptions=['320','192','128']
+let quality='320',playAttempt=0
+try{if(qualityOptions.includes(localStorage.arQuality))quality=localStorage.arQuality}catch{}
+function displayQuality(){
+ $('quality').textContent=quality+' kb/s'
+ $('quality').setAttribute('aria-label','Качество звука: '+quality+' kb/s')
+ for(const rate of qualityOptions)$('quality'+rate).hidden=rate===quality
+}
+function openQuality(open){
+ $('qualityMenu').hidden=!open
+ $('quality').setAttribute('aria-expanded',String(open))
+}
+function setQuality(rate){
+ if(!qualityOptions.includes(rate))return
+ openQuality(false)
+ if(quality===rate)return
+ const wasPlaying=!audio.paused&&!audio.ended&&!audio.error
+ quality=rate
+ try{localStorage.arQuality=rate}catch{}
+ displayQuality()
+ if(wasPlaying){resetAudio();playLive()}
+}
+displayQuality();openQuality(false)
+$('quality').onclick=()=>openQuality($('qualityMenu').hidden)
+for(const rate of qualityOptions)$('quality'+rate).onclick=()=>setQuality(rate)
+document.addEventListener('click',e=>{if(!$('qualityWrap').contains(e.target))openQuality(false)})
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('qualityMenu').hidden){openQuality(false);$('quality').focus()}})
+let fittedTitle='',fittedWidth=0
+function fitSong(force=false){
+ const el=$('song'),width=el.clientWidth
+ if(!width||(!force&&fittedWidth===width&&fittedTitle===el.textContent))return
+ fittedTitle=el.textContent;fittedWidth=width
+ el.style.removeProperty('font-size')
+ const base=parseFloat(getComputedStyle(el).fontSize)
+ const minimum=Math.max(16,Math.min(24,base*.62))
+ let size=base
+ // Fit in two lines when possible. Exceptionally long names may occupy
+ // more lines at the minimum readable size, but are never truncated.
+ while(size>minimum&&el.scrollHeight>parseFloat(getComputedStyle(el).lineHeight)*2+2){
+  size=Math.max(minimum,size-2)
+  el.style.fontSize=size+'px'
+ }
+}
+window.addEventListener('resize',()=>fitSong(true))
 function seekEnabled(d){return channel==='main'&&d.role==='admin'&&d.live&&!d.pending&&!d.fade&&!d.error&&d.seekable&&!!d.seek_id&&Number.isFinite(d.current?.duration)&&d.current.duration>0}
 function updateSeek(d){
  const enabled=!!seekEnabled(d)&&!seekSending
@@ -237,7 +298,7 @@ function nowPlaying(track,img){
    artwork.push({src:c.toDataURL('image/jpeg',.9),sizes:'768x768',type:'image/jpeg'})
   }
   navigator.mediaSession.metadata=track.id?new MediaMetadata({title:track.title||'ArtistRadio',
-    artist:track.artist||'',album:track.album||'',artwork}):null
+    artist:track.artist||'',album:track.album_tag?.trim()||'Нет альбома',artwork}):null
  }catch{}
 }
 function syncPosition(){
@@ -299,8 +360,11 @@ function render(d){
  $('station').textContent=d.station||'ArtistRadio'
  $('live').textContent=d.live?'В ЭФИРЕ':(channel==='mix'&&!d.running?'ЭФИР ОСТАНОВЛЕН':d.current?'НЕТ ОБНОВЛЕНИЙ':'ПОДКЛЮЧЕНИЕ')
  $('live').classList.toggle('onair',!!d.live&&!d.pending)
- $('song').textContent=t.title||'Прямой эфир'
- $('artist').textContent=t.artist||''
+ const title=t.title||'Прямой эфир',album=t.title?(t.album_tag?.trim()||'Нет альбома'):''
+ if($('song').textContent!==title)$('song').textContent=title
+ if($('artist').textContent!==(t.artist||''))$('artist').textContent=t.artist||''
+ if($('album').textContent!==album)$('album').textContent=album
+ fitSong()
  $('heart').disabled=!t.id
  $('heart').classList.toggle('active',!!favorites[t.id])
  const now=performance.now()
@@ -387,10 +451,17 @@ function playLive(){
  if(!stream || !audio.paused && !audio.error && !audio.ended)return
  try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}
  // Rejoin the live point on an explicit Play, never while paused.
- audio.src=stream
- audio.play().catch(()=>{if(audio.paused)playback(false);note('Не удалось запустить поток')})
+ const attempt=++playAttempt
+ audio.src=stream+'?quality='+quality
+ audio.play().catch(()=>{if(attempt!==playAttempt)return;if(audio.paused)playback(false);note('Не удалось запустить поток')})
+}
+function resetAudio(){
+ playAttempt++
+ audio.pause()
+ audio.removeAttribute('src');audio.load()
 }
 function pauseLocal(){
+ playAttempt++
  audio.pause()
  playback(false)
 }
@@ -403,8 +474,8 @@ function tune(target){
  channel=target
  document.body.dataset.channel=channel
  history.replaceState(null,'',channelPath())
- audio.pause()
- audio.removeAttribute('src');audio.load()
+ resetAudio()
+ openQuality(false)
  anchor=null;seekDraft=null;seekGesture=null
  const live=target==='mix'?directory.mix_live:directory.main_live
  render({...directory,role:target==='mix'?'guest':'admin',
@@ -683,7 +754,8 @@ $('stations').onclick=async()=>{
     pic.innerHTML=icon('air')
    }else pic.style.setProperty('--h',String(parseInt(s.id.slice(0,4),16)%360))
    card.dataset.id=s.id;card.title=[s.category,s.name].filter(Boolean).join(' / ')
-   card.append(pic,badge,make('b','',s.name),make('small','',s.channel==='mix'?'Вся медиатека · случайный порядок':[s.category,numberOfTracks(s.count)].filter(Boolean).join(' · ')))
+   card.append(pic,badge,make('b','',s.name))
+   if(s.channel!=='mix')card.append(make('small','',[s.category,numberOfTracks(s.count)].filter(Boolean).join(' · ')))
    card.onclick=()=>selectStation(s,feedback)
    cards.append(card);if(s.channel!=='mix')jobs.push({pic,id:s.id})
   }

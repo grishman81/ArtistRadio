@@ -17,16 +17,28 @@ from urllib.parse import parse_qs, urlsplit
 
 from src.mobile_page import PAGE
 from src.streaming.direct import SeekControl, broadcast
+from src.streaming.quality import QUALITIES, QualityStreams, QualityUnavailable
 
 
 def key(track):
     return hashlib.sha256(str(track.path).encode()).hexdigest()[:24]
 
 
-def info(track):
-    return dict(id=key(track), artist=track.artist, album=track.album,
+def info(track, playing=False):
+    result = dict(id=key(track), artist=track.artist, album=track.album,
                 title=track.title or track.path.stem, duration=track.duration,
                 year=track.year, number=track.track, disc=track.disc)
+    if playing:
+        if track.album_tag is None:
+            # Old catalogs used a folder name as the fallback album. Read the
+            # real tag only when this track goes on air, not on a full rescan.
+            try:
+                from src.library.metadata import read_album_tag
+                track.album_tag = read_album_tag(track.path)
+            except Exception:
+                track.album_tag = ""
+        result["album_tag"] = track.album_tag
+    return result
 
 
 def natural_name(name):
@@ -136,6 +148,7 @@ class MixChannel:
         self.tracks = list({key(t): t for t in tracks}.values())
         self.port, self.mount, self.bitrate, self.fade = port, mount, bitrate, fade
         self.stop = threading.Event()
+        self.quality_streams = QualityStreams()
         self.skip = threading.Event()  # Never exposed to control endpoints.
         self.lock = threading.Lock()
         self.thread = None
@@ -156,6 +169,7 @@ class MixChannel:
         return None
 
     def begin(self, track, upcoming, tail, head, rate, switched=None):
+        current = info(track, playing=True)
         with self.lock:
             self.rate = rate
             self.frames = -max(0, tail-head)
@@ -163,7 +177,7 @@ class MixChannel:
             self.revision += 1
             self.updated = time.monotonic()
             self.error = ""
-            self.state.update(current=info(track), position=0, fade=bool(self.fade_end))
+            self.state.update(current=current, position=0, fade=bool(self.fade_end))
 
     def advance(self, frames):
         with self.lock:
@@ -211,6 +225,7 @@ class MixChannel:
 
     def close(self):
         self.stop.set()
+        self.quality_streams.end()
 
 
 class Mobile:
@@ -219,6 +234,7 @@ class Mobile:
         if not address.is_private or address.is_unspecified or address.is_multicast:
             raise ValueError("Укажи локальный IPv4 компьютера")
         self.root, self.skip = root, skip
+        self.quality_streams = QualityStreams()
         self.seek_control=seek_control or SeekControl()
         self.lock = threading.Lock()
         self.token = token or secrets.token_urlsafe(18)
@@ -296,6 +312,7 @@ class Mobile:
             self.seek_control.reset()
 
     def stop_main(self):
+        self.quality_streams.end()
         with self.lock:
             self.updated = None
             self.pending = self.switch_error = None
@@ -573,6 +590,7 @@ class Mobile:
             self.pending = None
 
     def begin(self, track, upcoming, tail, head, rate, switched=None):
+        current = info(track, playing=True)
         with self.lock:
             if switched is not None:
                 self.active = switched
@@ -584,7 +602,7 @@ class Mobile:
             self.rate = rate
             self.frames = -max(0, tail-head)
             self.fade_end = min(tail, head)
-            self.state.update(current=info(track), queue=[info(upcoming)], position=0,
+            self.state.update(current=current, queue=[info(upcoming)], position=0,
                               fade=bool(self.fade_end))
             self.history.appendleft(self.state["current"])
             self.seek_control.begin(track.duration,ready=not bool(tail))
@@ -601,6 +619,7 @@ class Mobile:
         return not self.closed and self.updated is not None and time.monotonic()-self.updated < 10
 
     def close(self):
+        self.quality_streams.end()
         with self.lock:
             self.closed = True
             self.seek_control.reset()
@@ -682,7 +701,7 @@ class Handler(BaseHTTPRequestHandler):
                 return role
         return None
 
-    def listen(self, mix=False):
+    def listen(self, mix=False, query=None):
         p = self.server.player
         cookie_name = "arMixAudio" if mix else "arAudio"
         listen_key = p.mix_listen_key if mix else p.listen_key
@@ -698,6 +717,17 @@ class Handler(BaseHTTPRequestHandler):
         mount = channel.mount
         def closed():
             return p.closed or (mix and channel.stop.is_set())
+        requested = (query or {}).get("quality")
+        if requested is not None:
+            if len(requested) != 1 or requested[0] not in tuple(map(str, QUALITIES)):
+                return self.send(400)
+            bitrate = int(requested[0])
+            try:
+                listener = channel.quality_streams.subscribe(bitrate)
+            except QualityUnavailable:
+                return self.send(503)
+            if listener is not None:
+                return self.listen_variant(channel, listener, closed, bitrate)
         if not re.fullmatch(r"/[A-Za-z0-9_-][A-Za-z0-9._-]*",mount):
             return self.send(503)
         upstream = http.client.HTTPConnection("127.0.0.1",channel.port,timeout=10)
@@ -728,6 +758,32 @@ class Handler(BaseHTTPRequestHandler):
                 with channel.lock:
                     channel.listeners -= 1
             upstream.close()
+
+    def listen_variant(self, channel, listener, closed, bitrate):
+        started = False
+        try:
+            block = listener.read()
+            if not block or closed():
+                return self.send(503)
+            self.send_response(200)
+            self.send_header("Content-Type","audio/mpeg")
+            self.send_header("Cache-Control","private, no-store")
+            self.send_header("Connection","close")
+            self.send_header("icy-br",str(bitrate))
+            self.end_headers()
+            with channel.lock:
+                channel.listeners += 1
+            started = True
+            while block and not closed() and not listener.closed.is_set():
+                self.wfile.write(block)
+                block = listener.read()
+        except OSError:
+            pass
+        finally:
+            listener.close()
+            if started:
+                with channel.lock:
+                    channel.listeners -= 1
 
     def do_POST(self):
         url = urlsplit(self.path)
@@ -778,7 +834,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             return self.send(200, PAGE.encode(), "text/html; charset=utf-8")
         if url.path in ("/listen","/listen/mix"):
-            return self.listen(url.path=="/listen/mix")
+            return self.listen(url.path=="/listen/mix",parse_qs(url.query,keep_blank_values=True))
         role = self.role()
         if role is None:
             return self.send(403)
