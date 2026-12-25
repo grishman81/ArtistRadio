@@ -30,6 +30,16 @@ class StudioDB:
                 CREATE TABLE IF NOT EXISTS state(name TEXT PRIMARY KEY, data TEXT);
                 CREATE TABLE IF NOT EXISTS pictures(
                     id TEXT PRIMARY KEY, stamp TEXT, data BLOB);
+                CREATE TABLE IF NOT EXISTS pending_deletions(
+                    path TEXT PRIMARY KEY,
+                    track_id TEXT NOT NULL,
+                    size INTEGER NOT NULL,
+                    mtime_ns INTEGER NOT NULL,
+                    device INTEGER NOT NULL,
+                    inode INTEGER NOT NULL,
+                    requested_at REAL NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT NOT NULL DEFAULT '');
             """)
 
     def open(self):
@@ -43,6 +53,113 @@ class StudioDB:
     def put(self, name, ids):
         with self.open() as db, db:
             db.execute("INSERT OR REPLACE INTO state VALUES(?,?)", (name,json.dumps(list(ids))))
+
+    def add_pending_deletion(self, path, track_id, identity):
+        import time
+
+        with self.open() as db, db:
+            cursor = db.execute("""
+                INSERT INTO pending_deletions(
+                    path, track_id, size, mtime_ns,
+                    device, inode, requested_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(path) DO NOTHING
+            """, (
+                str(path), track_id,
+                identity["size"], identity["mtime_ns"],
+                identity["device"], identity["inode"],
+                time.time()
+            ))
+            return cursor.rowcount == 1
+
+    def pending_deletions(self):
+        with self.open() as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute("""
+                SELECT * FROM pending_deletions
+                ORDER BY requested_at
+            """).fetchall()
+            return [dict(row) for row in rows]
+
+    def cancel_pending_deletion(self, path):
+        with self.open() as db, db:
+            cursor = db.execute(
+                "DELETE FROM pending_deletions WHERE path=?",
+                (str(path),)
+            )
+            return cursor.rowcount == 1
+
+    def record_deletion_error(self, path, error):
+        with self.open() as db, db:
+            db.execute("""
+                UPDATE pending_deletions
+                SET attempts=attempts+1, last_error=?
+                WHERE path=?
+            """, (str(error)[:500], str(path)))
+
+
+    def finalize_deletion(self, path, track_id):
+        normalized = os.path.normcase(
+            os.path.abspath(os.fspath(path))
+        )
+
+        with self.open() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+
+            pending = db.execute(
+                "SELECT track_id FROM pending_deletions WHERE path=?",
+                (normalized,)
+            ).fetchone()
+
+            if pending is None or pending[0] != track_id:
+                return False
+
+            try:
+                os.lstat(normalized)
+            except FileNotFoundError:
+                if not Path(normalized).parent.is_dir():
+                    raise ValueError("Parent directory unavailable")
+            else:
+                raise ValueError("File still exists")
+
+            paths = [
+                row[0]
+                for row in db.execute("SELECT path FROM songs")
+                if os.path.normcase(
+                    os.path.abspath(row[0])
+                ) == normalized
+            ]
+
+            db.executemany(
+                "DELETE FROM songs WHERE path=?",
+                ((item,) for item in paths)
+            )
+
+            for name in ("favorites", "queue"):
+                row = db.execute(
+                    "SELECT data FROM state WHERE name=?",
+                    (name,)
+                ).fetchone()
+
+                if row is not None:
+                    ids = json.loads(row[0])
+
+                    updated = [
+                        uid for uid in ids
+                        if uid != track_id
+                    ]
+
+                    db.execute(
+                        "UPDATE state SET data=? WHERE name=?",
+                        (json.dumps(updated), name)
+                    )
+
+            db.execute(
+                "DELETE FROM pending_deletions WHERE path=?",
+                (normalized,)
+            )
+
+            return True
 
     def picture(self, uid, stamp, producer):
         with self.open() as db:

@@ -383,13 +383,16 @@ class Studio:
     def ensure_mobile(self, artist, port, mount):
         if self.mobile:
             return self.mobile
+        if self.main_active:
+            return None
         host = self.host.get().strip()
         if not host:
             return None
         keys = {role: player_token(role=role) for role in self.roles.values()}
         self.mobile = Mobile(host, self.root, self.artists, artist, port, mount, self.skip,
                              token=keys["admin"], roles=keys, database=self.database,
-                             seek_control=self.monitor.seek_control, mix_token=player_token(role="mix"))
+                             seek_control=self.monitor.seek_control, mix_token=player_token(role="mix"),
+                             deletion_interval=2.0)
         self.update_link()
         return self.mobile
 
@@ -417,7 +420,8 @@ class Studio:
             if not player:
                 raise ValueError("Укажи IP для веб-плеера")
             # Deduplicated index of all musical files, not the current station.
-            mix = MixChannel(player.tracks.values(),port,mix_mount,rate,fade)
+            mix = MixChannel(player.tracks.values(),port,mix_mount,rate,fade,
+                             track_usage=player.track_usage)
             self.mix = player.mix = mix
             if not mix.start(password):
                 raise ValueError("В медиатеке нет треков")
@@ -447,15 +451,42 @@ class Studio:
         self.url.set(f"http://127.0.0.1:{port}{mount}")
         self.status.set("Подключение к Icecast…")
         self.main_active = True
+        mobile = self.mobile
         self.launch(lambda: broadcast(self.artists[artist], int(port), mount, password,
                                       int(rate), float(fade), self.events.put,
-                                      self.stop, self.skip, self.mobile, self.monitor), True)
+                                      self.stop, self.skip, mobile, self.monitor), True)
+
+    def remove_finalized_tracks(self, paths, normalize):
+        """Discard deleted files from the idle Studio catalog."""
+        if not paths:
+            return
+
+        preferred = self.fields[1].get()
+
+        self.tag_groups = {
+            name: [
+                track for track in group
+                if normalize(track.path) not in paths
+            ]
+            for name, group in self.tag_groups.items()
+        }
+
+        self.tag_groups = {
+            name: group
+            for name, group in self.tag_groups.items()
+            if group
+        }
+
+        self.regroup_stations(preferred)
 
     def close_idle_mobile(self):
         if self.mobile and not self.main_active and not self.mix_running():
             self.close_qr()
             self.mobile.close()
+            paths = set(self.mobile.finalized_paths)
+            normalize = self.mobile.track_usage.normalize
             self.mobile = None
+            self.remove_finalized_tracks(paths, normalize)
             self.count.set("Слушают: 0")
             self.link.set("")
 

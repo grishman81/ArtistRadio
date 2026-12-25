@@ -142,7 +142,7 @@ input{width:100%;padding:12px;border:0;border-radius:10px;font:inherit;margin:10
 .songRow time{font-variant-numeric:tabular-nums;color:#e3dbe2;font-size:14px}
 .songActions{display:flex;gap:10px}
 .songActions button{padding:0 12px;border-radius:12px;font-size:14px;background:#ff796817}
-.songActions button:last-child{color:#f1e7ef;background:#ffffff0e}
+.songActions button.enqueue{color:#f1e7ef;background:#ffffff0e}
 .songRow .thumb{width:58px;height:58px;border-radius:10px}
 .catalogStatus{color:#ffd2c9;display:block;padding-bottom:4px}
 @media(max-width:680px){
@@ -211,6 +211,65 @@ body.playing #art{animation-play-state:running}
 #login input{background:#ffffff10;color:white;border:1px solid #ffffff26;min-height:48px;margin:8px 0 16px}
 #login button{background:var(--accent);color:#211723;font-weight:700;width:100%;border-radius:14px;min-height:48px}
 #loginError{min-height:1.4em;font-size:13px;color:#ffad9f!important;margin:12px 0 0;overflow-wrap:anywhere}
+
+.songActions button.deleteTrack{
+ color:#ff918b;
+ background:#ff494914;
+ min-width:44px;
+ padding:0 10px;
+ border-radius:12px;
+ flex:0 0 44px;
+}
+.songActions button.deleteTrack svg{
+ width:21px;
+ height:21px;
+}
+.songActions button.deleteTrack:hover{
+ background:#ff49492b;
+}
+.songActions button.deleteTrack:disabled{
+ opacity:.45;
+}
+body:not([data-role="admin"]) .deleteTrack,
+body[data-channel="mix"] .deleteTrack{
+ display:none!important;
+}
+
+.deletionRow{
+ display:flex;
+ flex-direction:column;
+ gap:10px;
+ padding:14px 0;
+ border-bottom:1px solid #fff2;
+}
+.deletionRow b{
+ white-space:normal;
+ overflow-wrap:anywhere;
+}
+.deletionRow small{
+ display:block;
+ color:#cebfcb;
+}
+.deletionState{
+ color:#ffc58b!important;
+ font-size:13px;
+}
+.deletionCancel{
+ width:100%;
+ border-radius:12px;
+ background:#ffffff0e;
+ color:#f1e7ef;
+}
+.deletionRefresh{
+ width:100%;
+ border-radius:12px;
+ background:#ffffff0e;
+ margin-bottom:12px;
+}
+body:not([data-role="admin"]) .deletionMenu,
+body[data-channel="mix"] .deletionMenu{
+ display:none!important;
+}
 </style>
 <div id="glow"></div>
 <main>
@@ -241,6 +300,7 @@ const paths={
  wave:'M2 10v4M6 6v12M10 2v20M14 7v10M18 5v14M22 10v4',
  search:'M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6',
  more:'M4 12h.2M12 12h.2M20 12h.2',
+ trash:'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7',
  heart:'M12 21 3 12C-3 4 7 0 12 7 17 0 27 4 21 12Z',
  repeat:'M17 2l4 4-4 4M3 11V8a2 2 0 0 1 2-2h16M7 22l-4-4 4-4M21 13v3a2 2 0 0 1-2 2H3',
  repeatOne:'M17 2l4 4-4 4M3 11V8a2 2 0 0 1 2-2h16M7 22l-4-4 4-4M21 13v3a2 2 0 0 1-2 2H3M11 11l1-1v5',
@@ -803,6 +863,102 @@ async function openHistory(){
  try{const rows=await(await api('/history')).json();if($('heading').textContent==='История')items(rows)}
  catch(e){$('list').textContent=e.message}
 }
+
+async function openDeletions(){
+ if(data.role!=='admin'||channel!=='main'||loginShown)return
+
+ show('Удаление')
+
+ const host=make('div','')
+ const refresh=make('button','deletionRefresh','Обновить список')
+ const status=make('small','catalogStatus')
+ const rows=make('div','')
+
+ host.append(refresh,status,rows)
+ $('list').append(host)
+
+ let revision=0
+
+ function valid(){
+  return host.isConnected&&panel.open&&
+         data.role==='admin'&&channel==='main'&&!loginShown
+ }
+
+ async function load(){
+  if(!valid())return
+
+  const rev=++revision
+
+  refresh.disabled=true
+  status.textContent='Загрузка...'
+
+  try{
+   const result=await(await api('/api/pending-deletions')).json()
+
+   if(!valid()||rev!==revision)return
+
+   rows.replaceChildren()
+
+   status.textContent=result.total
+    ?'Заявок: '+result.total
+    :'Нет заявок на удаление'
+
+   for(const t of result.rows){
+    const row=make('div','deletionRow')
+    const title=make('b','',t.title||'Композиция')
+    const artist=make('small','',t.artist||'')
+    const state=make('small','deletionState')
+
+    state.textContent=t.status==='attention'
+     ?'Требуется внимание'
+     :t.active
+      ?'Трек используется. Активных операций: '+t.active
+      :'Ожидает удаления'
+
+    const cancel=make('button','deletionCancel','Отменить удаление')
+
+    cancel.onclick=async()=>{
+     if(!valid()||cancel.disabled)return
+
+     cancel.disabled=true
+
+     try{
+      await api(
+       '/api/cancel-deletion?id='+encodeURIComponent(t.id),
+       'POST'
+      )
+
+      note('Удаление отменено')
+
+      if(valid())await load()
+
+      poll()
+     }catch(e){
+      if(valid()){
+       await load()
+       status.textContent='Не удалось отменить удаление. Попробуй обновить список.'
+      }
+     }finally{
+      cancel.disabled=false
+     }
+    }
+
+    row.append(title,artist,state,cancel)
+    rows.append(row)
+   }
+  }catch(e){
+   if(valid()&&rev===revision){
+    status.textContent=e.message
+   }
+  }finally{
+   if(rev===revision)refresh.disabled=false
+  }
+ }
+
+ refresh.onclick=load
+ await load()
+}
+
 $('more').onclick=()=>{
  const admin=data.role==='admin'
  show(admin?'Избранное':'Доступ')
@@ -811,7 +967,17 @@ $('more').onclick=()=>{
  const actions=make('div','menuActions')
  const past=make('button','','История'),queue=make('button','','Очередь')
  past.insertAdjacentHTML('afterbegin',icon('past'));queue.insertAdjacentHTML('afterbegin',icon('queue'))
- past.onclick=openHistory;queue.onclick=openQueue;actions.append(past,queue);$('list').append(actions)
+ past.onclick=openHistory;queue.onclick=openQueue
+ actions.append(past,queue)
+
+ if(channel==='main'){
+  const deletion=make('button','deletionMenu','Удаление')
+  deletion.insertAdjacentHTML('afterbegin',icon('trash'))
+  deletion.onclick=openDeletions
+  actions.append(deletion)
+ }
+
+ $('list').append(actions)
  const rows=make('div','');rows.id='favoriteRows';$('list').append(rows)
  items(Object.values(favorites),rows);refreshFavorites()
  const legacy=Object.keys(JSON.parse(localStorage.arFav||'{}')).filter(k=>/^[a-f0-9]{24}$/.test(k))
@@ -1026,6 +1192,64 @@ function openCatalog(focusSearch){
   }
   if(data.role==='admin')actions.append(play)
   actions.append(add)
+
+  if(data.role==='admin'&&channel==='main'){
+   const remove=make('button','deleteTrack')
+   remove.type='button'
+   remove.innerHTML=icon('trash')
+   remove.title='Удалить файл с сервера'
+   remove.setAttribute('aria-label','Удалить трек: '+t.title)
+
+   remove.onclick=async()=>{
+    if(remove.disabled||play.disabled||add.disabled||
+       data.role!=='admin'||channel!=='main'||loginShown)return
+
+    const name=[t.artist,t.title].filter(Boolean).join(' ? ')
+
+    if(!confirm(
+     'Удалить композицию?\n\n'+name+
+     '\n\nФайл будет безвозвратно удалён с диска сервера.'+
+     '\nЕсли трек используется в MAIN или MIX, удаление будет отложено.'
+    ))return
+
+    remove.disabled=true
+    play.disabled=true
+    add.disabled=true
+
+    try{
+     const response=await api(
+      '/api/delete-track?id='+encodeURIComponent(t.id),
+      'POST'
+     )
+     const result=await response.json()
+
+     const message=result.active
+      ?'Удаление отложено до завершения воспроизведения'
+      :'Заявка на удаление принята'
+
+     note(message)
+
+     if(line.isConnected&&panel.open&&finder.isConnected){
+      line.remove()
+      await display()
+      if(finder.isConnected&&panel.open){
+       status.textContent=message
+      }
+     }
+
+     poll()
+    }catch(e){
+     if(status.isConnected)status.textContent=e.message
+     note(e.message)
+    }finally{
+     remove.disabled=false
+     play.disabled=false
+     add.disabled=false
+    }
+   }
+
+   actions.append(remove)
+  }
   line.append(pic,details,make('time','',t.duration?clock(t.duration):'—'),actions)
   box.append(line);jobs.push({pic,id:t.album_id,route:'/album-art'})
  }
@@ -1048,6 +1272,13 @@ function openCatalog(focusSearch){
   catch(e){if(rev===revision)status.textContent=e.message;return}
   if(rev!==revision||!finder.isConnected||run!==pageRun||!panel.open)return
   const {total,rows,page_size,songs}=result,jobs=[]
+
+  if(view.page>0&&view.page*page_size>=total){
+   const lastPage=Math.max(0,Math.ceil(total/page_size)-1)
+   if(term)searchPage=lastPage
+   else view.page=lastPage
+   return display()
+  }
   if(data.role==='admin'&&!term&&songs){
    const all=make('button','albumAdd','＋ Треки этой папки в очередь')
    all.onclick=async()=>{

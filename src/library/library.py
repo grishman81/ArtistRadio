@@ -70,7 +70,22 @@ class Library:
 
 
     def get_track_by_path(self, path: str):
-        return self.tracks.get_by_path(path)
+        path = str(path)
+
+        track = self.tracks.get_by_path(path)
+        if track is not None:
+            return track
+
+        for candidate in (
+            path.replace("\\", "/"),
+            path.replace("/", "\\"),
+        ):
+            if candidate != path:
+                track = self.tracks.get_by_path(candidate)
+                if track is not None:
+                    return track
+
+        return None
 
 
     def count_tracks(self) -> int:

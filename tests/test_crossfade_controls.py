@@ -23,7 +23,7 @@ class CrossfadeControls(unittest.TestCase):
         self.root = Path(tmp.name)
         self.skip = Event()
         self.a, self.b = self.make_track("A", 0), self.make_track("B", 1)
-        fixed = patch("src.streaming.direct.random.shuffle", lambda xs: None)
+        fixed = patch("src.streaming.direct.random.shuffle", lambda xs: xs.reverse())
         fixed.start()
         self.addCleanup(fixed.stop)
 

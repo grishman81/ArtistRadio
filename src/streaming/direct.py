@@ -7,7 +7,8 @@ import re
 import socket
 import time
 import subprocess as sp
-from contextlib import contextmanager, closing, ExitStack
+from contextlib import contextmanager, closing, ExitStack, nullcontext
+from src.track_usage import TrackUnavailable
 from threading import Thread, Lock
 
 import numpy as np
@@ -148,6 +149,7 @@ def program(tracks, seconds, notice, stop, skip, mobile=None, monitor=None):
 
 
 def _program(tracks, seconds, notice, stop, skip, mobile, monitor, control):
+    usage = getattr(mobile, 'track_usage', None)
     tail = np.empty((0, 2), dtype="<i2")
     failed = 0
     order = rotation(tracks)
@@ -198,7 +200,27 @@ def _program(tracks, seconds, notice, stop, skip, mobile, monitor, control):
         size = int(RATE * fade)
         args = ["-i", str(track.path), "-vn", "-ar", str(RATE),
                 "-ac", "2", "-f", "s16le", "pipe:1"]
-        with ExitStack() as decoders:
+        with ExitStack() as playback, ExitStack() as decoders:
+            try:
+                playback.enter_context(usage.acquire(track.path) if usage else nullcontext())
+            except TrackUnavailable:
+                if repeat is not None:
+                    mobile.repeat_failed()
+                    continue
+                if selected is not None:
+                    mobile.track_failed()
+                    continue
+                failed += 1
+                if failed >= len(tracks):
+                    if switched is not None:
+                        order, upcoming, played_rotation = fallback
+                        tracks = original
+                        switched = None
+                        failed = 0
+                        mobile.switch_failed()
+                        continue
+                    raise ValueError('No available audio files')
+                continue
             decoder=decoders.enter_context(process(args,stdout=sp.PIPE))
             head = read_pcm(decoder.stdout, size or BLOCK)
             if not len(head):

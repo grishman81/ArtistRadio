@@ -16,6 +16,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from src.mobile_page import PAGE
+from src.track_usage import TrackUsage
+from src.deletion_manager import DeletionManager
+from src.deletion_worker import DeletionWorker
 from src.mobile_pwa import MANIFEST, SESSION_AGE, SESSION_COOKIES, icon_png, issue_session, session_valid
 from src.streaming.direct import SeekControl, broadcast
 from src.streaming.quality import QUALITIES, QualityStreams, QualityUnavailable
@@ -49,7 +52,8 @@ def natural_name(name):
 
 class FolderCatalog:
     """An index of the actual relative paths of the playable, indexed files."""
-    def __init__(self, root, tracks):
+    def __init__(self, root, tracks, *, available=None):
+        self.available = available if available is not None else lambda uid: True
         self.folders = {"root": {"name": "Папки", "folders": {}, "tracks": []}}
         self.search = []
         if root is None:
@@ -79,11 +83,15 @@ class FolderCatalog:
     def children(self, uid="root", term=""):
         if term.strip():
             words = term.casefold().split()
-            return [row for value, row in self.search if all(w in value for w in words)]
+            return [
+                row for value, row in self.search
+                if all(w in value for w in words)
+                and self.available(row["id"])
+            ]
         folder = self.folders[uid]
         return ([{"kind": "folder", "id": child, "name": name}
                  for child, name in sorted(folder["folders"].items(), key=lambda pair: natural_name(pair[1]))]
-                + [row for _, row in folder["tracks"]])
+                + [row for _, row in folder["tracks"] if self.available(row["id"])])
 
     def page(self, query):
         uid = query.get("folder", ["root"])[0]
@@ -93,10 +101,13 @@ class FolderCatalog:
         page = max(0, min(1000000, int(query.get("page", ["0"])[0])))
         rows = self.children(uid, term)
         return dict(total=len(rows), rows=rows[page*60:(page+1)*60],
-                    page_size=60, songs=len(self.folders[uid]["tracks"]) if not term else 0)
+                    page_size=60, songs=len(self.direct_tracks(uid)) if not term else 0)
 
     def direct_tracks(self, uid):
-        return [track for track, _ in self.folders[uid]["tracks"]]
+        return [
+            track for track, row in self.folders[uid]["tracks"]
+            if self.available(row["id"])
+        ]
 
 
 def station_depth(root, mode="auto"):
@@ -145,7 +156,8 @@ def station_title(groups, name):
 
 class MixChannel:
     """A read-only rotation with its own encoder, stop event and timeline."""
-    def __init__(self, tracks, port, mount, bitrate, fade):
+    def __init__(self, tracks, port, mount, bitrate, fade, *, track_usage=None):
+        self.track_usage = track_usage if track_usage is not None else TrackUsage()
         self.tracks = list({key(t): t for t in tracks}.values())
         self.port, self.mount, self.bitrate, self.fade = port, mount, bitrate, fade
         self.stop = threading.Event()
@@ -192,7 +204,10 @@ class MixChannel:
                     and time.monotonic()-self.updated < 10)
             return dict(self.state, live=live, seekable=False, seek_revision=self.revision,
                         error_message=self.error, listeners=self.listeners,
-                        running=self.running, count=len(self.tracks))
+                        running=self.running, count=sum(
+                            self.track_usage.available(t.path)
+                            for t in self.tracks
+                        ))
 
     def start(self, password):
         if self.running or not self.tracks:
@@ -231,14 +246,19 @@ class MixChannel:
 
 
 class Mobile:
-    def __init__(self, host, root, artists, artist, port, mount, skip, web_port=8788, *, token=None, database=None, roles=None, seek_control=None, mix_token=None):
+    def __init__(self, host, root, artists, artist, port, mount, skip, web_port=8788, *, token=None, database=None, roles=None, seek_control=None, mix_token=None, deletion_interval=None, deletion_api_testing=False):
+        if deletion_interval is not None:
+            if not 0 < deletion_interval < float("inf"):
+                raise ValueError("Invalid deletion interval")
+
         address = ipaddress.IPv4Address(host)
         if not address.is_private or address.is_unspecified or address.is_multicast:
             raise ValueError("Укажи локальный IPv4 компьютера")
         self.root, self.skip = root, skip
+        self.track_usage = TrackUsage()
         self.quality_streams = QualityStreams()
         self.seek_control=seek_control or SeekControl()
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.token = token or secrets.token_urlsafe(18)
         self.roles = roles or {"admin": self.token}
         if len(set(self.roles.values())) != len(self.roles) or not all(self.roles.values()):
@@ -253,7 +273,10 @@ class Mobile:
         self.port = int(port)
         self.mount = mount
         self.tracks = {key(t): t for group in artists.values() for t in group}
-        self.folder_catalog = FolderCatalog(root, self.tracks.values())
+        self.folder_catalog = FolderCatalog(
+            root, self.tracks.values(),
+            available=self.track_available,
+        )
         self.artists = artists
         self.station_folders = getattr(artists, "folders", {})
         self.stations = {
@@ -263,6 +286,16 @@ class Mobile:
         }
         self.active = next((uid for uid, name in self.stations.items() if name == artist), None)
         self.database = database
+        self.finalized_paths = set()
+        self.deletion_worker = None
+        self.deletion_api_testing = deletion_api_testing
+        self.deletion_manager = (
+            DeletionManager(self.root, database, self.track_usage)
+            if database is not None
+            and self.root is not None
+            and hasattr(database, "pending_deletions")
+            else None
+        )
         self.save_error = False
         self.favorites = dict.fromkeys(database.get("favorites") if database else [])
         self.fav_version = secrets.token_hex(8)
@@ -303,8 +336,15 @@ class Mobile:
                           current=None, queue=[], position=0, fade=False)
         self.server = ThreadingHTTPServer((host, web_port), Handler)
         self.server.player = self
+        if self.deletion_manager is not None and deletion_interval is not None:
+            self.deletion_worker = DeletionWorker(
+                self.process_deletions,
+                interval=deletion_interval,
+            )
         self.url = f"http://{host}:{self.server.server_port}/#{self.token}"
         threading.Thread(target=self.server.serve_forever, args=(.1,), daemon=True).start()
+        if self.deletion_worker is not None:
+            self.deletion_worker.start()
 
     def prepare_main(self, artist):
         with self.lock:
@@ -335,7 +375,10 @@ class Mobile:
     def station_list(self):
         rows = []
         for uid, name in self.stations.items():
-            row = dict(id=uid, name=station_title(self.artists, name), count=len(self.artists[name]))
+            row = dict(id=uid, name=station_title(self.artists, name), count=sum(
+                self.track_available(key(t))
+                for t in self.artists[name]
+            ))
             if name in self.station_folders:
                 rel = self.station_folders[name].relative_to(self.root)
                 row["category"] = " / ".join(rel.parts[:-1]) if len(rel.parts)>1 else ""
@@ -346,7 +389,10 @@ class Mobile:
         # A virtual station for local playback only. Never include it in
         # self.stations, the catalog, or the managed station command targets.
         return [dict(id="mix", name="ArtistRadio MIX", category="Прямой эфир",
-                     count=len(self.tracks), channel="mix")] + self.station_list()
+                     count=sum(
+                         self.track_available(uid)
+                         for uid in self.tracks
+                     ), channel="mix")] + self.station_list()
 
     def station_status(self):
         with self.lock:
@@ -365,13 +411,27 @@ class Mobile:
         kind = "artists"
         if term:
             words = term.split()
-            rows = [t for text, t in self.search_index if all(w in text for w in words)]
+            rows = [
+                t for text, t in self.search_index
+                if all(w in text for w in words)
+                and self.track_available(key(t))
+            ]
             kind = "songs"
         elif arg("album"):
-            rows = self.albums[arg("album")]
+            rows = [
+                t for t in self.albums[arg("album")]
+                if self.track_available(key(t))
+            ]
             kind = "songs"
         elif arg("artist"):
-            rows = self.discography[arg("artist")]
+            rows = []
+            for album in self.discography[arg("artist")]:
+                count = sum(
+                    self.track_available(key(t))
+                    for t in self.albums[album["id"]]
+                )
+                if count:
+                    rows.append(dict(album, count=count))
             kind = "albums"
         else:
             rows = self.station_list()
@@ -380,6 +440,209 @@ class Mobile:
         if kind == "songs":
             chunk = [dict(info(t), album_id=self.album_ids[id(t)]) for t in chunk]
         return dict(kind=kind, total=len(rows), rows=chunk)
+
+
+
+    def track_available(self, track_id):
+        track = self.tracks.get(track_id)
+        return (
+            track is not None
+            and self.track_usage.available(track.path)
+        )
+
+    def deletion_api_available(self):
+        """Require a running worker outside isolated API tests."""
+        if self.closed or self.deletion_manager is None:
+            return False
+
+        if self.deletion_api_testing:
+            return True
+
+        return (
+            self.deletion_worker is not None
+            and self.deletion_worker.running
+            and not self.deletion_worker.stop_event.is_set()
+        )
+
+    def request_deletion(self, track_id):
+        """Schedule deletion using a server-side track identifier."""
+        with self.lock:
+            if self.closed or self.deletion_manager is None:
+                return 503, {"error": "unavailable"}
+
+            track = self.tracks.get(track_id)
+
+            if track is None:
+                return 404, {"error": "unknown_track"}
+
+            uid = self.track_usage.normalize(track.path)
+
+            if uid in self.finalized_paths:
+                return 410, {"error": "already_deleted"}
+
+            try:
+                result = self.deletion_manager.request(
+                    track.path, track_id
+                )
+            except FileNotFoundError:
+                return 409, {"error": "file_missing"}
+            except ValueError:
+                return 409, {"error": "unsafe_track"}
+            except (OSError, sqlite3.Error):
+                return 503, {"error": "storage_unavailable"}
+
+            return 202 if result["added"] else 200, {
+                "id": track_id,
+                "status": "pending",
+                "added": result["added"],
+                "active": result["active"],
+            }
+
+    def cancel_deletion(self, track_id):
+        """Cancel a pending deletion without exposing file paths."""
+        with self.lock:
+            if self.closed or self.deletion_manager is None:
+                return 503, {"error": "unavailable"}
+
+            track = self.tracks.get(track_id)
+
+            if track is None:
+                return 404, {"error": "unknown_track"}
+
+            uid = self.track_usage.normalize(track.path)
+
+            if uid in self.finalized_paths:
+                return 410, {"error": "already_deleted"}
+
+            try:
+                if not self.deletion_manager.cancel(track.path):
+                    return 409, {"error": "cannot_cancel"}
+            except (OSError, sqlite3.Error):
+                return 503, {"error": "storage_unavailable"}
+
+            return 200, {
+                "id": track_id,
+                "status": "cancelled",
+            }
+
+    def pending_deletion_list(self):
+        """Return sanitized pending deletion records."""
+        with self.lock:
+            if self.closed or self.deletion_manager is None:
+                return 503, {"error": "unavailable"}
+
+            try:
+                rows = self.deletion_manager.snapshot()
+            except (OSError, sqlite3.Error):
+                return 503, {"error": "storage_unavailable"}
+
+            items = []
+
+            for row in rows:
+                track = self.tracks.get(row["track_id"])
+
+                items.append({
+                    "id": row["track_id"],
+                    "title": track.title if track else "",
+                    "artist": track.artist if track else "",
+                    "status": (
+                        "attention"
+                        if row.get("last_error")
+                        else "waiting"
+                        if row["active"]
+                        else "pending"
+                    ),
+                    "active": row["active"],
+                    "requested_at": row["requested_at"],
+                    "attempts": row.get("attempts", 0),
+                })
+
+            return 200, {
+                "total": len(items),
+                "rows": items,
+            }
+
+    def deletion_status(self, track_id):
+        """Report deletion state for a known track."""
+        with self.lock:
+            if self.closed or self.deletion_manager is None:
+                return 503, {"error": "unavailable"}
+
+            track = self.tracks.get(track_id)
+
+            if track is None:
+                return 404, {"error": "unknown_track"}
+
+            uid = self.track_usage.normalize(track.path)
+
+            if uid in self.finalized_paths:
+                return 200, {
+                    "id": track_id,
+                    "status": "deleted",
+                }
+
+            code, result = self.pending_deletion_list()
+
+            if code != 200:
+                return code, result
+
+            for row in result["rows"]:
+                if row["id"] == track_id:
+                    return 200, row
+
+            return 200, {
+                "id": track_id,
+                "status": "available",
+            }
+
+    def process_deletions(self):
+        """Finalize ready deletions and synchronize live state."""
+        with self.lock:
+            if self.deletion_manager is None or self.closed:
+                return []
+
+            results = self.deletion_manager.process_and_finalize()
+
+            for result in results:
+                if result["status"] in (
+                    "finalized",
+                    "missing_reconciled",
+                ):
+                    self.finalized_paths.add(
+                        self.track_usage.normalize(result["path"])
+                    )
+                    self.purge_deleted_requests(result["track_id"])
+
+            return results
+
+    def purge_deleted_requests(self, track_id):
+        """Remove a finalized track from live request state."""
+        with self.lock:
+            self.favorites.pop(track_id, None)
+
+            self.requests = deque(
+                uid for uid in self.requests
+                if uid != track_id
+            )
+
+            if self.immediate == track_id:
+                self.immediate = None
+
+            if self.inflight == track_id:
+                self.inflight = None
+
+            self.state["queue"] = [
+                row for row in self.state["queue"]
+                if row.get("id") != track_id
+            ]
+
+            current = self.state.get("current") or {}
+
+            if current.get("id") == track_id:
+                if self.repeat_mode == "one":
+                    self.repeat_mode = "station"
+
+            self.fav_version = secrets.token_hex(8)
 
     def persist_queue(self):
         if self.database:
@@ -400,7 +663,7 @@ class Mobile:
                     continue
                 if remove:
                     updated.pop(uid, None)
-                else:
+                elif self.track_available(uid):
                     updated[uid] = None
             if self.database:
                 try:
@@ -415,6 +678,8 @@ class Mobile:
         with self.lock:
             if track_id not in self.tracks:
                 return 404
+            if not self.track_available(track_id):
+                return 409
             if not self.live() or self.pending is not None:
                 return 409
             if now:
@@ -463,7 +728,11 @@ class Mobile:
                 except KeyError:
                     return 404, {}
                 existing = set(self.requests) | {self.immediate, self.inflight}
-                additions = [key(t) for t in songs if key(t) not in existing]
+                additions = [
+                    key(t) for t in songs
+                    if key(t) not in existing
+                    and self.track_available(key(t))
+                ]
                 if len(self.requests) + len(additions) > 100:
                     return 429, {}
                 self.requests.extend(additions)
@@ -502,7 +771,9 @@ class Mobile:
         with self.lock:
             if (self.repeat_mode == "one" and self.pending is None and self.immediate is None
                     and self.inflight is None and not self.skip.is_set()):
-                return self.tracks.get((self.state["current"] or {}).get("id"))
+                uid = (self.state["current"] or {}).get("id")
+                if self.track_available(uid):
+                    return self.tracks[uid]
         return None
 
     def next_station_id(self):
@@ -542,6 +813,15 @@ class Mobile:
                 self.inflight = self.requests.popleft()
             else:
                 return None
+            while not self.track_available(self.inflight):
+                self.inflight = None
+
+                if not self.requests:
+                    self.persist_queue()
+                    return None
+
+                self.inflight = self.requests.popleft()
+
             return self.tracks[self.inflight]
 
     def track_failed(self):
@@ -553,8 +833,16 @@ class Mobile:
     def snapshot(self):
         with self.lock:
             ids = [k for k in (self.inflight, self.immediate) if k] + list(self.requests)
-            queue = [dict(info(self.tracks[k]), requested=True, editable=k in self.requests) for k in ids]
-            auto = self.state["queue"]
+            queue = [
+                dict(info(self.tracks[k]), requested=True,
+                     editable=k in self.requests)
+                for k in ids
+                if self.track_available(k)
+            ]
+            auto = [
+                row for row in self.state["queue"]
+                if self.track_available(row.get("id"))
+            ]
             if queue and auto and queue[-1]["id"] == auto[0]["id"]:
                 auto = []
             next_id=self.next_station_id() if (self.repeat_mode=="off" and self.rotation_boundary and not queue and self.pending is None) else None
@@ -562,6 +850,7 @@ class Mobile:
                         next_station=station_title(self.artists,self.stations[next_id]) if next_id else None,
                         repeat=self.repeat_mode,
                         repeat_next=bool(self.repeat_mode == "one" and self.state["current"]
+                                         and self.track_available(self.state["current"].get("id"))
                                          and self.pending is None and self.immediate is None
                                          and self.inflight is None and not self.skip.is_set()),
                         active=self.active, pending=self.pending, switch_error=self.switch_error,
@@ -660,7 +949,14 @@ class Mobile:
             self.rate = rate
             self.frames = -max(0, tail-head)
             self.fade_end = min(tail, head)
-            self.state.update(current=current, queue=[info(upcoming)], position=0,
+            upcoming_rows = (
+                [info(upcoming)]
+                if upcoming is not None
+                and self.track_available(key(upcoming))
+                else []
+            )
+
+            self.state.update(current=current, queue=upcoming_rows, position=0,
                               fade=bool(self.fade_end))
             self.history.appendleft(self.state["current"])
             self.seek_control.begin(track.duration,ready=not bool(tail))
@@ -677,6 +973,9 @@ class Mobile:
         return not self.closed and self.updated is not None and time.monotonic()-self.updated < 10
 
     def close(self):
+        if self.deletion_worker is not None:
+            self.deletion_worker.close(timeout=None)
+
         self.quality_streams.end()
         with self.lock:
             self.closed = True
@@ -898,6 +1197,42 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403)
         if role != "admin" and not (role == "friend" and url.path == "/enqueue"):
             return self.send(403)
+        if url.path in (
+            "/api/delete-track",
+            "/api/cancel-deletion",
+        ):
+            if role != "admin":
+                return self.send(403)
+
+            query = parse_qs(
+                url.query, keep_blank_values=True
+            )
+
+            if set(query) != {"id"}:
+                return self.send(400)
+
+            ids = query["id"]
+
+            if len(ids) != 1 or not ids[0] or len(ids[0]) > 128:
+                return self.send(400)
+
+            player = self.server.player
+
+            if not player.deletion_api_available():
+                return self.send(
+                    503,
+                    json.dumps({"error": "deletion_disabled"}).encode(),
+                )
+
+            if url.path == "/api/delete-track":
+                code, result = player.request_deletion(ids[0])
+            else:
+                code, result = player.cancel_deletion(ids[0])
+
+            return self.send(
+                code, json.dumps(result).encode()
+            )
+
         if url.path == "/repeat":
             mode = parse_qs(url.query).get("mode", [""])[0]
             code = self.server.player.set_repeat(mode)
@@ -955,6 +1290,45 @@ class Handler(BaseHTTPRequestHandler):
         p = self.server.player
         query = parse_qs(url.query)
         mix = query.get("channel")==["mix"]
+
+        if url.path in (
+            "/api/pending-deletions",
+            "/api/deletion-status",
+        ):
+            if role != "admin" or mix:
+                return self.send(403)
+
+            if not p.deletion_api_available():
+                return self.send(
+                    503,
+                    json.dumps({"error": "deletion_disabled"}).encode(),
+                )
+
+            query = parse_qs(
+                url.query, keep_blank_values=True
+            )
+
+            if url.path == "/api/pending-deletions":
+                if query:
+                    return self.send(400)
+
+                code, result = p.pending_deletion_list()
+
+            else:
+                if set(query) != {"id"}:
+                    return self.send(400)
+
+                ids = query["id"]
+
+                if len(ids) != 1 or not ids[0] or len(ids[0]) > 128:
+                    return self.send(400)
+
+                code, result = p.deletion_status(ids[0])
+
+            return self.send(
+                code, json.dumps(result).encode()
+            )
+
         if role == "mix" and not mix:
             return self.send(403)
         if mix:
@@ -1000,7 +1374,7 @@ class Handler(BaseHTTPRequestHandler):
             with p.lock:
                 keys = list(p.favorites)
                 version = p.fav_version
-            result = dict(version=version, songs=[info(p.tracks[k]) for k in keys if k in p.tracks])
+            result = dict(version=version, songs=[info(p.tracks[k]) for k in keys if p.track_available(k)])
         elif url.path == "/folders":
             try:
                 result = p.folder_catalog.page(query)
@@ -1034,6 +1408,8 @@ class Handler(BaseHTTPRequestHandler):
             term = query.get("q", [""])[0][:100].casefold()
             result = []
             for t in p.tracks.values():
+                if not p.track_available(key(t)):
+                    continue
                 if term in f"{t.artist} {t.album} {t.title}".casefold():
                     result.append(info(t))
                     if len(result) == 100:
